@@ -27,6 +27,7 @@ export const ViewerControls: React.FC<ViewerControlsProps> = ({
     { id: 'normals', label: 'Normals' },
     { id: 'face-orientation', label: 'Face Orientation' },
     { id: 'curvature', label: 'Curvature Heatmap' },
+    { id: 'submesh-id', label: 'Submesh ID' },
     { id: 'wireframe', label: 'Wireframe' },
   ];
 

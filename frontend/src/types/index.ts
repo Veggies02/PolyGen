@@ -119,12 +119,21 @@ export interface CameraBookmark {
   createdAt?: string;
 }
 
+export interface SubmeshNode {
+  id: string;
+  name: string;
+  polyCount: number;
+  vertexCount: number;
+  visible: boolean;
+  color: string;
+}
+
 export interface ViewerOptions {
   wireframe: boolean;
   wireframeOverlay?: boolean;
   grid: boolean;
   autoRotate: boolean;
-  shadingMode: 'pbr' | 'clay' | 'normals' | 'wireframe' | 'albedo' | 'roughness' | 'metalness' | 'matcap' | 'depth' | 'face-orientation' | 'curvature';
+  shadingMode: 'pbr' | 'clay' | 'normals' | 'wireframe' | 'albedo' | 'roughness' | 'metalness' | 'matcap' | 'depth' | 'face-orientation' | 'curvature' | 'submesh-id';
   lightingPreset: 'studio' | 'cyberpunk' | 'sunset' | 'space' | 'dramatic' | 'soft';
   lightAngle?: number;
   backgroundColor: string;
@@ -141,6 +150,8 @@ export interface ViewerOptions {
   triggerView?: { view: string; timestamp: number };
   environment?: EnvironmentOptions;
   showDimensions?: boolean;
+  hiddenSubmeshIds?: string[];
+  focusSubmeshId?: { id: string; timestamp: number };
 }
 
 export interface LiveGeometryStats {
@@ -151,6 +162,7 @@ export interface LiveGeometryStats {
   surfaceArea?: number;
   volume?: number;
   animationClips?: string[];
+  submeshes?: SubmeshNode[];
 }
 
 export interface TransformData {

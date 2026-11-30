@@ -8,7 +8,8 @@ import type {
   ViewerOptions, 
   TransformData,
   ModelAnnotation,
-  MeasurementData 
+  MeasurementData,
+  LiveGeometryStats 
 } from './types';
 import { api } from './api/client';
 import { Header } from './components/layout/Header';
@@ -51,15 +52,7 @@ export const App: React.FC = () => {
   const [isPlanModalOpen, setIsPlanModalOpen] = useState<boolean>(false);
 
   // Live Three.js Geometry Telemetry
-  const [liveStats, setLiveStats] = useState<{
-    polyCount: number;
-    vertexCount: number;
-    dimensions: { x: number; y: number; z: number };
-    materialCount: number;
-    surfaceArea?: number;
-    volume?: number;
-    animationClips?: string[];
-  }>({
+  const [liveStats, setLiveStats] = useState<LiveGeometryStats>({
     polyCount: 0,
     vertexCount: 0,
     dimensions: { x: 0, y: 0, z: 0 },

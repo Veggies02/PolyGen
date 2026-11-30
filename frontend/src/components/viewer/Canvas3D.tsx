@@ -38,7 +38,7 @@ import {
   Bookmark
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, EnvironmentPreset } from '../../types';
+import type { ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, EnvironmentPreset, SubmeshNode, LiveGeometryStats } from '../../types';
 
 function createProceduralMatcapTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -200,15 +200,7 @@ interface Canvas3DProps {
   assetId?: string;
   options: ViewerOptions;
   onOptionsChange?: (options: ViewerOptions) => void;
-  onStatsCalculated?: (stats: {
-    polyCount: number;
-    vertexCount: number;
-    dimensions: { x: number; y: number; z: number };
-    materialCount: number;
-    surfaceArea?: number;
-    volume?: number;
-    animationClips?: string[];
-  }) => void;
+  onStatsCalculated?: (stats: LiveGeometryStats) => void;
   onTransformChange?: (transform: TransformData) => void;
   explodeFactor?: number;
   onExplodeChange?: (factor: number) => void;
@@ -2043,6 +2035,13 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
         let totalSurfaceArea = 0;
         let totalSignedVolume = 0;
         const materialsSet = new Set<string>();
+        const submeshesList: SubmeshNode[] = [];
+        const submeshColors = [
+          '#38bdf8', '#f43f5e', '#10b981', '#f59e0b', '#8b5cf6',
+          '#ec4899', '#06b6d4', '#eab308', '#a855f7', '#14b8a6',
+          '#f97316', '#6366f1', '#84cc16', '#0ea5e9', '#d946ef'
+        ];
+        let submeshCounter = 0;
 
         const vA = new THREE.Vector3();
         const vB = new THREE.Vector3();
@@ -2056,16 +2055,24 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
             mesh.castShadow = true;
             mesh.receiveShadow = true;
 
+            const subColor = submeshColors[submeshCounter % submeshColors.length];
+            mesh.userData.submeshColor = subColor;
+
             const geometry = mesh.geometry;
+            let meshPolyCount = 0;
+            let meshVertexCount = 0;
             if (geometry) {
               const pos = geometry.attributes.position;
               const idx = geometry.index;
               if (idx) {
+                meshPolyCount = Math.round(idx.count / 3);
                 totalPolys += idx.count / 3;
               } else if (pos) {
+                meshPolyCount = Math.round(pos.count / 3);
                 totalPolys += pos.count / 3;
               }
               if (pos) {
+                meshVertexCount = pos.count;
                 totalVertices += pos.count;
                 const triCount = idx ? idx.count / 3 : pos.count / 3;
                 for (let i = 0; i < triCount; i++) {
@@ -2084,6 +2091,17 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
                 }
               }
             }
+
+            const partName = mesh.name && mesh.name.trim() !== '' ? mesh.name : `Part_${submeshCounter + 1}`;
+            submeshesList.push({
+              id: mesh.uuid,
+              name: partName,
+              polyCount: meshPolyCount,
+              vertexCount: meshVertexCount,
+              visible: mesh.visible,
+              color: subColor,
+            });
+            submeshCounter++;
 
             if (mesh.material) {
               if (Array.isArray(mesh.material)) {
@@ -2176,6 +2194,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
             surfaceArea: Number(totalSurfaceArea.toFixed(3)),
             volume: Number(Math.abs(totalSignedVolume).toFixed(4)),
             animationClips: clipNames,
+            submeshes: submeshesList,
           });
         }
 
@@ -2338,6 +2357,14 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           mesh.material = new THREE.MeshDepthMaterial({
             wireframe: options.wireframe,
           });
+        } else if (options.shadingMode === 'submesh-id') {
+          const col = mesh.userData.submeshColor || '#0284c7';
+          mesh.material = new THREE.MeshStandardMaterial({
+            color: new THREE.Color(col),
+            roughness: 0.55,
+            metalness: 0.15,
+            wireframe: options.wireframe,
+          });
         } else if (options.materials && options.materials.preset !== 'default') {
           const mat = options.materials;
           const isGlass = mat.preset === 'frosted-glass' || mat.preset === 'emerald-gem';
@@ -2385,6 +2412,42 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
   useEffect(() => {
     applyShadingAndWireframe();
   }, [applyShadingAndWireframe]);
+
+  // Synchronize submesh visibility from Outliner
+  useEffect(() => {
+    if (!modelGroupRef.current) return;
+    const hiddenSet = new Set(options.hiddenSubmeshIds || []);
+    modelGroupRef.current.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        child.visible = !hiddenSet.has(child.uuid);
+      }
+    });
+  }, [options.hiddenSubmeshIds]);
+
+  // Focus camera on selected submesh from Outliner
+  useEffect(() => {
+    if (!options.focusSubmeshId || !modelGroupRef.current || !cameraRef.current || !controlsRef.current) return;
+    const targetId = options.focusSubmeshId.id;
+    let targetMesh: THREE.Mesh | null = null;
+    modelGroupRef.current.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh && child.uuid === targetId) {
+        targetMesh = child as THREE.Mesh;
+      }
+    });
+
+    if (targetMesh) {
+      const box = new THREE.Box3().setFromObject(targetMesh);
+      const submeshCenter = box.getCenter(new THREE.Vector3());
+      const submeshSize = box.getSize(new THREE.Vector3());
+      const maxDim = Math.max(submeshSize.x, submeshSize.y, submeshSize.z, 0.5);
+      const fov = cameraRef.current.fov * (Math.PI / 180);
+      const dist = Math.abs(maxDim / Math.sin(fov / 2)) * 1.25;
+
+      const offset = new THREE.Vector3(dist * 0.7, dist * 0.5, dist * 0.9);
+      const newPos = submeshCenter.clone().add(offset);
+      animateCameraTo(newPos, submeshCenter);
+    }
+  }, [options.focusSubmeshId, animateCameraTo]);
 
   return (
     <div className={`relative w-full h-full overflow-hidden select-none flex flex-col bg-[#0c0e14] ${className}`}>
@@ -3525,6 +3588,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
             <option value="roughness">Roughness Map</option>
             <option value="metalness">Metalness Map</option>
             <option value="matcap">Curvature Matcap</option>
+            <option value="submesh-id">Submesh ID (Segmentation)</option>
             <option value="depth">Z-Depth Gradient</option>
             <option value="wireframe">Cyber Mesh</option>
           </select>

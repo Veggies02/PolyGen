@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import type { Asset, ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark } from '../../types';
+import type { Asset, ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, LiveGeometryStats } from '../../types';
 import { api } from '../../api/client';
 import { 
   Download, 
@@ -22,6 +22,7 @@ import {
   MapPin, 
   Crosshair, 
   Eye, 
+  EyeOff,
   Printer, 
   CheckCircle2, 
   AlertTriangle, 
@@ -35,15 +36,7 @@ import { MaterialShaderStudio } from '../studio/MaterialShaderStudio';
 
 interface ModelInspectorProps {
   asset?: Asset | null;
-  liveStats?: {
-    polyCount: number;
-    vertexCount: number;
-    dimensions: { x: number; y: number; z: number };
-    materialCount: number;
-    surfaceArea?: number;
-    volume?: number;
-    animationClips?: string[];
-  };
+  liveStats?: LiveGeometryStats;
   options?: ViewerOptions;
   onOptionsChange?: (options: ViewerOptions) => void;
   onCaptureSnapshot?: () => void;
@@ -76,7 +69,7 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
   measurementData,
   onResetMeasurement
 }) => {
-  const [activeTab, setActiveTab] = useState<'info' | 'shaders' | 'transforms' | 'annotations'>('info');
+  const [activeTab, setActiveTab] = useState<'info' | 'shaders' | 'transforms' | 'outliner' | 'annotations'>('info');
 
   if (!asset) {
     return (
@@ -129,6 +122,22 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
         >
           <Sliders className="w-3.5 h-3.5 text-lime-400" />
           <span>Transform</span>
+        </button>
+        <button
+          onClick={() => setActiveTab('outliner')}
+          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
+            activeTab === 'outliner'
+              ? 'bg-purple-950/50 text-purple-300 border border-purple-500/40 shadow-sm'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5 text-purple-400" />
+          <span>Outliner</span>
+          {Boolean(liveStats?.submeshes && liveStats.submeshes.length > 0) && (
+            <span className="w-4 h-4 rounded-full bg-purple-500 text-slate-950 text-[10px] font-bold flex items-center justify-center">
+              {liveStats?.submeshes?.length}
+            </span>
+          )}
         </button>
         <button
           onClick={() => setActiveTab('annotations')}
@@ -457,6 +466,174 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
                   ))}
                 </div>
               </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'outliner' && (
+        <div className="flex flex-col gap-3">
+          {/* Outliner Header & Global Toggles */}
+          <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-purple-400" />
+                Assembly Submesh Tree
+              </span>
+              <span className="text-[10px] text-purple-300 font-mono bg-purple-950/50 border border-purple-500/40 px-2 py-0.5 rounded-full">
+                {liveStats?.submeshes?.length || 1} Parts
+              </span>
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Explore individual child mesh nodes, toggle part visibility, solo components, or fly camera to inspect.
+            </p>
+
+            {/* Quick Actions Row */}
+            <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800/60">
+              <button
+                onClick={() => {
+                  options &&
+                    onOptionsChange?.({
+                      ...options,
+                      hiddenSubmeshIds: [],
+                    });
+                }}
+                className="flex-1 py-1 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+              >
+                Show All
+              </button>
+
+              <button
+                onClick={() => {
+                  if (!options || !liveStats?.submeshes) return;
+                  onOptionsChange?.({
+                    ...options,
+                    hiddenSubmeshIds: liveStats.submeshes.map((s) => s.id),
+                  });
+                }}
+                className="flex-1 py-1 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+              >
+                Hide All
+              </button>
+
+              <button
+                onClick={() => {
+                  options &&
+                    onOptionsChange?.({
+                      ...options,
+                      shadingMode: options.shadingMode === 'submesh-id' ? 'pbr' : 'submesh-id',
+                    });
+                }}
+                className={`flex-1 py-1 rounded border text-[10px] font-semibold transition-all ${
+                  options?.shadingMode === 'submesh-id'
+                    ? 'bg-purple-950/60 border-purple-500/80 text-purple-300 shadow-sm'
+                    : 'bg-slate-900 border-slate-800 text-purple-400 hover:bg-slate-800'
+                }`}
+              >
+                Submesh IDs
+              </button>
+            </div>
+          </div>
+
+          {/* Submesh Nodes List */}
+          <div className="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto pr-1">
+            {(!liveStats?.submeshes || liveStats.submeshes.length === 0) ? (
+              <div className="p-4 rounded-xl bg-slate-950/40 border border-slate-800 text-center text-slate-500 text-[11px]">
+                Single monolithic mesh detected (1 root geometry part).
+              </div>
+            ) : (
+              liveStats.submeshes.map((sub, idx) => {
+                const isHidden = (options?.hiddenSubmeshIds || []).includes(sub.id);
+                return (
+                  <div
+                    key={sub.id}
+                    className={`p-2.5 rounded-xl border transition-all flex flex-col gap-1.5 ${
+                      isHidden
+                        ? 'bg-slate-950/40 border-slate-800/40 opacity-50'
+                        : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 truncate flex-1">
+                        <div
+                          className="w-3 h-3 rounded-full shrink-0 border border-white/20 shadow-sm"
+                          style={{ backgroundColor: sub.color }}
+                          title={`Part Color: ${sub.color}`}
+                        />
+                        <span className="font-semibold text-slate-200 text-xs truncate">
+                          {sub.name || `Part_${idx + 1}`}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {/* Focus Button */}
+                        <button
+                          onClick={() => {
+                            options &&
+                              onOptionsChange?.({
+                                ...options,
+                                focusSubmeshId: { id: sub.id, timestamp: Date.now() },
+                              });
+                          }}
+                          className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-cyan-300 transition-colors"
+                          title="Focus and frame camera to this part"
+                        >
+                          <Crosshair className="w-3.5 h-3.5" />
+                        </button>
+
+                        {/* Solo Button */}
+                        <button
+                          onClick={() => {
+                            if (!options || !liveStats?.submeshes) return;
+                            const otherIds = liveStats.submeshes
+                              .filter((s) => s.id !== sub.id)
+                              .map((s) => s.id);
+                            onOptionsChange?.({
+                              ...options,
+                              hiddenSubmeshIds: otherIds,
+                              focusSubmeshId: { id: sub.id, timestamp: Date.now() },
+                            });
+                          }}
+                          className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 transition-colors"
+                          title="Solo: hide other parts and isolate this one"
+                        >
+                          Solo
+                        </button>
+
+                        {/* Visibility Toggle Button */}
+                        <button
+                          onClick={() => {
+                            if (!options) return;
+                            const currentHidden = options.hiddenSubmeshIds || [];
+                            const nextHidden = isHidden
+                              ? currentHidden.filter((id) => id !== sub.id)
+                              : [...currentHidden, sub.id];
+                            onOptionsChange?.({
+                              ...options,
+                              hiddenSubmeshIds: nextHidden,
+                            });
+                          }}
+                          className={`p-1 rounded transition-colors ${
+                            isHidden
+                              ? 'text-slate-600 hover:text-slate-400'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                          title={isHidden ? 'Show Part' : 'Hide Part'}
+                        >
+                          {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3 text-[10px] text-slate-500 font-mono pl-5">
+                      <span>{sub.polyCount.toLocaleString()} tris</span>
+                      <span>•</span>
+                      <span>{sub.vertexCount.toLocaleString()} verts</span>
+                    </div>
+                  </div>
+                );
+              })
             )}
           </div>
         </div>
