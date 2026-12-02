@@ -1,5 +1,5 @@
 import React from 'react';
-import type { ViewerOptions, MaterialCustomization, ToneMappingMode, StudioBackdrop, MotionMode, EnvironmentPreset } from '../../types';
+import type { ViewerOptions, MaterialCustomization, ToneMappingMode, StudioBackdrop, MotionMode, EnvironmentPreset, PostProcessingOptions } from '../../types';
 import { 
   Palette, 
   Sun, 
@@ -13,7 +13,9 @@ import {
   Play,
   Image as ImageIcon,
   Lightbulb,
-  Globe
+  Globe,
+  Wand2,
+  CloudFog
 } from 'lucide-react';
 
 interface MaterialShaderStudioProps {
@@ -48,6 +50,35 @@ export const MaterialShaderStudio: React.FC<MaterialShaderStudioProps> = ({
       ...options,
       materials: {
         ...currentMaterial,
+        ...patch,
+      },
+    });
+  };
+
+  const defaultPostFX: PostProcessingOptions = {
+    enabled: false,
+    bloomEnabled: true,
+    bloomStrength: 0.75,
+    bloomRadius: 0.45,
+    bloomThreshold: 0.7,
+    filmGrain: false,
+    filmIntensity: 0.35,
+    vignette: true,
+    vignetteIntensity: 0.45,
+    pixelated: false,
+    pixelSize: 6,
+    fogEnabled: false,
+    fogColor: '#0c0e14',
+    fogDensity: 0.06,
+  };
+
+  const currentPostFX: PostProcessingOptions = options.postProcessing || defaultPostFX;
+
+  const updatePostFX = (patch: Partial<PostProcessingOptions>) => {
+    onOptionsChange({
+      ...options,
+      postProcessing: {
+        ...currentPostFX,
         ...patch,
       },
     });
@@ -1010,6 +1041,270 @@ export const MaterialShaderStudio: React.FC<MaterialShaderStudioProps> = ({
               <span className="text-[9px] text-slate-500">{m.desc}</span>
             </button>
           ))}
+        </div>
+      </div>
+
+      {/* 8b. Post-Processing FX & Atmospheric Depth Fog Pipeline */}
+      <div className="p-3 rounded-2xl bg-slate-950/60 border border-fuchsia-500/25 flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Wand2 className="w-3.5 h-3.5 text-fuchsia-400" />
+            <span className="text-[10px] uppercase font-bold text-slate-300 tracking-wider">
+              WebGL Post-FX & Atmosphere
+            </span>
+          </div>
+          <button
+            onClick={() => updatePostFX({ enabled: !currentPostFX.enabled })}
+            className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold transition-all ${
+              currentPostFX.enabled
+                ? 'bg-fuchsia-500 text-slate-950 shadow-sm shadow-fuchsia-500/30'
+                : 'bg-slate-800 text-slate-400 hover:text-white'
+            }`}
+          >
+            {currentPostFX.enabled ? 'FX ACTIVE' : 'BYPASSED'}
+          </button>
+        </div>
+
+        {/* One-Click FX Presets */}
+        <div className="grid grid-cols-2 gap-1.5">
+          {[
+            {
+              label: 'Cyber Bloom',
+              desc: 'Neon HDR glow + vignette',
+              patch: {
+                enabled: true,
+                bloomEnabled: true,
+                bloomStrength: 1.15,
+                bloomRadius: 0.6,
+                bloomThreshold: 0.45,
+                vignette: true,
+                vignetteIntensity: 0.55,
+                filmGrain: false,
+                pixelated: false,
+              },
+            },
+            {
+              label: 'Noir Cinema',
+              desc: 'Heavy vignette + film grain',
+              patch: {
+                enabled: true,
+                bloomEnabled: false,
+                vignette: true,
+                vignetteIntensity: 0.85,
+                filmGrain: true,
+                filmIntensity: 0.5,
+                pixelated: false,
+              },
+            },
+            {
+              label: 'Retro Pixel-Art',
+              desc: 'Crisp quantized shader',
+              patch: {
+                enabled: true,
+                pixelated: true,
+                pixelSize: 6,
+                bloomEnabled: false,
+                vignette: true,
+                vignetteIntensity: 0.35,
+                filmGrain: false,
+              },
+            },
+            {
+              label: 'Volumetric Mist',
+              desc: 'Soft bloom + depth fog',
+              patch: {
+                enabled: true,
+                bloomEnabled: true,
+                bloomStrength: 0.65,
+                bloomThreshold: 0.6,
+                fogEnabled: true,
+                fogColor: '#0f172a',
+                fogDensity: 0.08,
+                pixelated: false,
+              },
+            },
+          ].map((preset) => (
+            <button
+              key={preset.label}
+              onClick={() => updatePostFX(preset.patch)}
+              className="p-2 rounded-xl text-left bg-slate-900/70 border border-slate-800 hover:border-fuchsia-500/50 hover:bg-fuchsia-950/20 transition-all"
+            >
+              <span className="text-[11px] font-semibold text-slate-200 block">{preset.label}</span>
+              <span className="text-[9px] text-slate-500">{preset.desc}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* HDR Unreal Bloom */}
+        <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-200">HDR Unreal Bloom</span>
+            <input
+              type="checkbox"
+              checked={currentPostFX.bloomEnabled}
+              onChange={(e) => updatePostFX({ enabled: true, bloomEnabled: e.target.checked })}
+              className="rounded accent-fuchsia-400 cursor-pointer"
+            />
+          </div>
+          {currentPostFX.bloomEnabled && (
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                <span>Strength</span>
+                <span className="font-mono text-fuchsia-300">{currentPostFX.bloomStrength.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={2.5}
+                step={0.05}
+                value={currentPostFX.bloomStrength}
+                onChange={(e) => updatePostFX({ enabled: true, bloomStrength: Number(e.target.value) })}
+                className="w-full accent-fuchsia-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              />
+              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                <span>Radius</span>
+                <span className="font-mono text-fuchsia-300">{currentPostFX.bloomRadius.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={currentPostFX.bloomRadius}
+                onChange={(e) => updatePostFX({ enabled: true, bloomRadius: Number(e.target.value) })}
+                className="w-full accent-fuchsia-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              />
+              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                <span>Threshold</span>
+                <span className="font-mono text-fuchsia-300">{currentPostFX.bloomThreshold.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={currentPostFX.bloomThreshold}
+                onChange={(e) => updatePostFX({ enabled: true, bloomThreshold: Number(e.target.value) })}
+                className="w-full accent-fuchsia-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Optics & Stylization (Vignette, Film Grain, Pixelate) */}
+        <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-semibold text-slate-200">Lens Vignette</span>
+            <input
+              type="checkbox"
+              checked={currentPostFX.vignette}
+              onChange={(e) => updatePostFX({ enabled: true, vignette: e.target.checked })}
+              className="rounded accent-fuchsia-400 cursor-pointer"
+            />
+          </div>
+          {currentPostFX.vignette && (
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={currentPostFX.vignetteIntensity}
+              onChange={(e) => updatePostFX({ enabled: true, vignetteIntensity: Number(e.target.value) })}
+              className="w-full accent-fuchsia-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              title="Vignette Darkness Intensity"
+            />
+          )}
+
+          <div className="flex items-center justify-between pt-1 border-t border-slate-800/60">
+            <span className="text-[11px] font-semibold text-slate-200">Anamorphic Film Grain</span>
+            <input
+              type="checkbox"
+              checked={currentPostFX.filmGrain}
+              onChange={(e) => updatePostFX({ enabled: true, filmGrain: e.target.checked })}
+              className="rounded accent-fuchsia-400 cursor-pointer"
+            />
+          </div>
+          {currentPostFX.filmGrain && (
+            <input
+              type="range"
+              min={0.05}
+              max={1}
+              step={0.05}
+              value={currentPostFX.filmIntensity}
+              onChange={(e) => updatePostFX({ enabled: true, filmIntensity: Number(e.target.value) })}
+              className="w-full accent-fuchsia-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              title="Film Grain Intensity"
+            />
+          )}
+
+          <div className="flex items-center justify-between pt-1 border-t border-slate-800/60">
+            <span className="text-[11px] font-semibold text-slate-200">Retro Pixel Shader</span>
+            <input
+              type="checkbox"
+              checked={currentPostFX.pixelated}
+              onChange={(e) => updatePostFX({ enabled: true, pixelated: e.target.checked })}
+              className="rounded accent-fuchsia-400 cursor-pointer"
+            />
+          </div>
+          {currentPostFX.pixelated && (
+            <div className="flex items-center gap-2">
+              <input
+                type="range"
+                min={2}
+                max={16}
+                step={1}
+                value={currentPostFX.pixelSize}
+                onChange={(e) => updatePostFX({ enabled: true, pixelSize: Number(e.target.value) })}
+                className="flex-1 accent-fuchsia-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              />
+              <span className="text-[10px] font-mono text-fuchsia-300 w-9 text-right">
+                {currentPostFX.pixelSize}px
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Atmospheric Exponential Depth Fog */}
+        <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 flex flex-col gap-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5">
+              <CloudFog className="w-3.5 h-3.5 text-sky-400" />
+              <span className="text-[11px] font-semibold text-slate-200">Atmospheric Depth Fog</span>
+            </div>
+            <input
+              type="checkbox"
+              checked={currentPostFX.fogEnabled}
+              onChange={(e) => updatePostFX({ fogEnabled: e.target.checked })}
+              className="rounded accent-sky-400 cursor-pointer"
+            />
+          </div>
+          {currentPostFX.fogEnabled && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] text-slate-400">Fog Tint & Density</span>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={currentPostFX.fogColor}
+                    onChange={(e) => updatePostFX({ fogColor: e.target.value })}
+                    className="w-5 h-5 rounded cursor-pointer bg-transparent border-0"
+                  />
+                  <span className="font-mono text-[10px] text-sky-300">
+                    {currentPostFX.fogDensity.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={0.01}
+                max={0.25}
+                step={0.01}
+                value={currentPostFX.fogDensity}
+                onChange={(e) => updatePostFX({ fogDensity: Number(e.target.value) })}
+                className="w-full accent-sky-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+              />
+            </div>
+          )}
         </div>
       </div>
 

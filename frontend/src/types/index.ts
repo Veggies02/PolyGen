@@ -128,6 +128,23 @@ export interface SubmeshNode {
   color: string;
 }
 
+export interface PostProcessingOptions {
+  enabled: boolean;
+  bloomEnabled: boolean;
+  bloomStrength: number;
+  bloomRadius: number;
+  bloomThreshold: number;
+  filmGrain: boolean;
+  filmIntensity: number;
+  vignette: boolean;
+  vignetteIntensity: number;
+  pixelated: boolean;
+  pixelSize: number;
+  fogEnabled: boolean;
+  fogColor: string;
+  fogDensity: number;
+}
+
 export interface ViewerOptions {
   wireframe: boolean;
   wireframeOverlay?: boolean;
@@ -152,6 +169,7 @@ export interface ViewerOptions {
   showDimensions?: boolean;
   hiddenSubmeshIds?: string[];
   focusSubmeshId?: { id: string; timestamp: number };
+  postProcessing?: PostProcessingOptions;
 }
 
 export interface LiveGeometryStats {

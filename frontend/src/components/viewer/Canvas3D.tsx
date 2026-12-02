@@ -6,6 +6,14 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { FilmPass } from 'three/examples/jsm/postprocessing/FilmPass.js';
+import { RenderPixelatedPass } from 'three/examples/jsm/postprocessing/RenderPixelatedPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { VignetteShader } from 'three/examples/jsm/shaders/VignetteShader.js';
 import { 
   Loader2, 
   AlertCircle, 
@@ -35,7 +43,8 @@ import {
   Trash2,
   Sun,
   LayoutGrid,
-  Bookmark
+  Bookmark,
+  Sparkles
 } from 'lucide-react';
 import { api } from '../../api/client';
 import type { ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, EnvironmentPreset, SubmeshNode, LiveGeometryStats } from '../../types';
@@ -437,6 +446,12 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
   const currentEnvMapRef = useRef<THREE.Texture | null>(null);
   const groundShadowMeshRef = useRef<THREE.Mesh | null>(null);
   const dimensionsGroupRef = useRef<THREE.Group | null>(null);
+  const composerRef = useRef<EffectComposer | null>(null);
+  const renderPassRef = useRef<RenderPass | null>(null);
+  const pixelPassRef = useRef<RenderPixelatedPass | null>(null);
+  const bloomPassRef = useRef<UnrealBloomPass | null>(null);
+  const filmPassRef = useRef<FilmPass | null>(null);
+  const vignettePassRef = useRef<ShaderPass | null>(null);
 
   const [dimensionInfo, setDimensionInfo] = useState<{
     size: { x: number; y: number; z: number };
@@ -598,6 +613,50 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
+    // Real-Time WebGL Post-Processing EffectComposer Pipeline
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    composer.setSize(width, height);
+
+    const renderPass = new RenderPass(scene, initialCamera);
+    const pixelPass = new RenderPixelatedPass(6, scene, initialCamera, {
+      normalEdgeStrength: 0.3,
+      depthEdgeStrength: 0.4,
+    });
+    pixelPass.enabled = false;
+
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(width, height),
+      0.75,
+      0.45,
+      0.7
+    );
+    bloomPass.enabled = false;
+
+    const filmPass = new FilmPass(0.35, false);
+    filmPass.enabled = false;
+
+    const vignettePass = new ShaderPass(VignetteShader);
+    vignettePass.enabled = false;
+    vignettePass.uniforms['offset'].value = 1.05;
+    vignettePass.uniforms['darkness'].value = 1.3;
+
+    const outputPass = new OutputPass();
+
+    composer.addPass(renderPass);
+    composer.addPass(pixelPass);
+    composer.addPass(bloomPass);
+    composer.addPass(filmPass);
+    composer.addPass(vignettePass);
+    composer.addPass(outputPass);
+
+    composerRef.current = composer;
+    renderPassRef.current = renderPass;
+    pixelPassRef.current = pixelPass;
+    bloomPassRef.current = bloomPass;
+    filmPassRef.current = filmPass;
+    vignettePassRef.current = vignettePass;
+
     const controls = new OrbitControls(initialCamera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.05;
@@ -728,6 +787,9 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
             orthoCameraRef.current.updateProjectionMatrix();
           }
           rendererRef.current.setSize(w, h);
+          if (composerRef.current) {
+            composerRef.current.setSize(w, h);
+          }
         }
       }
     });
@@ -825,7 +887,14 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           containerRef.current?.clientWidth || 800,
           containerRef.current?.clientHeight || 600
         );
-        rendererRef.current.render(sceneRef.current, cam);
+        const pp = optionsRef.current.postProcessing;
+        if (pp?.enabled && composerRef.current && renderPassRef.current && pixelPassRef.current) {
+          renderPassRef.current.camera = cam;
+          pixelPassRef.current.camera = cam;
+          composerRef.current.render();
+        } else {
+          rendererRef.current.render(sceneRef.current, cam);
+        }
       }
       drawOrientationGizmo();
 
@@ -862,6 +931,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       if (groundShadowMeshRef.current) scene.remove(groundShadowMeshRef.current);
       pmremGeneratorRef.current?.dispose();
       currentEnvMapRef.current?.dispose();
+      composerRef.current?.dispose();
       if (renderer.domElement && container.contains(renderer.domElement)) {
         container.removeChild(renderer.domElement);
       }
@@ -1366,7 +1436,15 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       renderer.setClearColor(0x000000, 0);
     }
 
-    renderer.render(scene, cam);
+    const useComposer = Boolean(optionsRef.current.postProcessing?.enabled && composerRef.current && !transparent && renderPassRef.current && pixelPassRef.current);
+    if (useComposer && composerRef.current && renderPassRef.current && pixelPassRef.current) {
+      composerRef.current.setSize(width, height);
+      renderPassRef.current.camera = cam;
+      pixelPassRef.current.camera = cam;
+      composerRef.current.render();
+    } else {
+      renderer.render(scene, cam);
+    }
 
     let dataUrl = renderer.domElement.toDataURL('image/png');
     if (watermark) {
@@ -1399,6 +1477,9 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     }
 
     renderer.setSize(prevSize.x, prevSize.y, false);
+    if (composerRef.current) {
+      composerRef.current.setSize(prevSize.x, prevSize.y);
+    }
     scene.background = prevBg;
     renderer.setClearColor(prevClearColor, prevClearAlpha);
     renderer.render(scene, cam);
@@ -1913,9 +1994,65 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     group.add(xLine, yLine, zLine);
   }, [options.showDimensions, modelUrl, importedModelUrl]);
 
+  // Synchronize Post-Processing EffectComposer Passes & Atmospheric Depth Fog
+  useEffect(() => {
+    const pp = options.postProcessing;
+    if (sceneRef.current) {
+      if (pp?.fogEnabled) {
+        sceneRef.current.fog = new THREE.FogExp2(pp.fogColor || '#0c0e14', pp.fogDensity ?? 0.06);
+      } else {
+        sceneRef.current.fog = null;
+      }
+    }
+
+    if (
+      !renderPassRef.current ||
+      !pixelPassRef.current ||
+      !bloomPassRef.current ||
+      !filmPassRef.current ||
+      !vignettePassRef.current
+    ) {
+      return;
+    }
+
+    const isPixel = Boolean(pp?.enabled && pp?.pixelated);
+    renderPassRef.current.enabled = !isPixel;
+    pixelPassRef.current.enabled = isPixel;
+    if (isPixel) {
+      pixelPassRef.current.setPixelSize(Math.max(2, Math.round(pp?.pixelSize ?? 6)));
+    }
+
+    bloomPassRef.current.enabled = Boolean(pp?.enabled && pp?.bloomEnabled);
+    if (pp) {
+      bloomPassRef.current.strength = pp.bloomStrength ?? 0.75;
+      bloomPassRef.current.radius = pp.bloomRadius ?? 0.45;
+      bloomPassRef.current.threshold = pp.bloomThreshold ?? 0.7;
+    }
+
+    filmPassRef.current.enabled = Boolean(pp?.enabled && pp?.filmGrain);
+    const filmUniforms = filmPassRef.current.uniforms as Record<string, THREE.IUniform> | undefined;
+    if (pp && filmUniforms && filmUniforms['intensity']) {
+      filmUniforms['intensity'].value = pp.filmIntensity ?? 0.35;
+    }
+
+    vignettePassRef.current.enabled = Boolean(pp?.enabled && pp?.vignette);
+    if (pp && vignettePassRef.current.uniforms) {
+      vignettePassRef.current.uniforms['offset'].value = 1.05;
+      vignettePassRef.current.uniforms['darkness'].value = 0.8 + (pp.vignetteIntensity ?? 0.5) * 1.4;
+    }
+  }, [options.postProcessing]);
+
   const handleCaptureSnapshot = () => {
-    if (!rendererRef.current || !sceneRef.current || !cameraRef.current) return;
-    rendererRef.current.render(sceneRef.current, cameraRef.current);
+    if (!rendererRef.current || !sceneRef.current) return;
+    const cam = activeCameraRef.current || cameraRef.current;
+    if (!cam) return;
+    if (optionsRef.current.postProcessing?.enabled && composerRef.current && renderPassRef.current && pixelPassRef.current) {
+      renderPassRef.current.camera = cam;
+      pixelPassRef.current.camera = cam;
+      composerRef.current.render();
+    } else {
+      rendererRef.current.render(sceneRef.current, cam);
+    }
     const dataUrl = rendererRef.current.domElement.toDataURL('image/png');
     const link = document.createElement('a');
     link.download = `PolyGen-Render-${(importedName || assetTitle || 'Asset').replace(/\s+/g, '_')}-${Date.now()}.png`;
@@ -3556,6 +3693,41 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           >
             <Ruler className="w-3.5 h-3.5" />
             <span>Dimensions</span>
+          </button>
+
+          <button
+            onClick={() => {
+              const cur = options.postProcessing;
+              const nextEnabled = !(cur?.enabled);
+              onOptionsChange?.({
+                ...options,
+                postProcessing: {
+                  enabled: nextEnabled,
+                  bloomEnabled: cur ? cur.bloomEnabled : true,
+                  bloomStrength: cur?.bloomStrength ?? 0.85,
+                  bloomRadius: cur?.bloomRadius ?? 0.45,
+                  bloomThreshold: cur?.bloomThreshold ?? 0.65,
+                  filmGrain: cur?.filmGrain ?? false,
+                  filmIntensity: cur?.filmIntensity ?? 0.3,
+                  vignette: cur ? cur.vignette : true,
+                  vignetteIntensity: cur?.vignetteIntensity ?? 0.45,
+                  pixelated: cur?.pixelated ?? false,
+                  pixelSize: cur?.pixelSize ?? 6,
+                  fogEnabled: cur?.fogEnabled ?? false,
+                  fogColor: cur?.fogColor ?? '#0c0e14',
+                  fogDensity: cur?.fogDensity ?? 0.06,
+                },
+              });
+            }}
+            title="Toggle Real-Time WebGL Post-Processing FX (Bloom & Vignette)"
+            className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
+              options.postProcessing?.enabled
+                ? 'bg-fuchsia-950/80 border-fuchsia-500/60 text-fuchsia-300 shadow-sm shadow-fuchsia-900/30'
+                : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Post-FX</span>
           </button>
 
           {/* Key Light Orbit Slider */}
