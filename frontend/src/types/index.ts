@@ -183,6 +183,16 @@ export interface LiveGeometryStats {
   submeshes?: SubmeshNode[];
 }
 
+export interface SnapshotCaptureOptions {
+  width: number;
+  height: number;
+  transparent: boolean;
+  watermark: boolean;
+  mode?: 'single' | 'contact-sheet';
+  assetTitle?: string;
+  stats?: LiveGeometryStats;
+}
+
 export interface TransformData {
   position: [number, number, number];
   rotation: [number, number, number];

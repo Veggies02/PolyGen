@@ -47,7 +47,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { api } from '../../api/client';
-import type { ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, EnvironmentPreset, SubmeshNode, LiveGeometryStats } from '../../types';
+import type { ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, EnvironmentPreset, SubmeshNode, LiveGeometryStats, SnapshotCaptureOptions } from '../../types';
 
 function createProceduralMatcapTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -218,7 +218,7 @@ interface Canvas3DProps {
   measurementData?: MeasurementData | null;
   onMeasurementChange?: (measurement: MeasurementData | null) => void;
   onFocusAnnotationRef?: React.MutableRefObject<((ann: ModelAnnotation) => void) | null>;
-  captureSnapshotRef?: React.MutableRefObject<((options: { width: number; height: number; transparent: boolean; watermark: boolean }) => string) | null>;
+  captureSnapshotRef?: React.MutableRefObject<((options: SnapshotCaptureOptions) => string) | null>;
   className?: string;
   isZenMode?: boolean;
   onToggleZenMode?: () => void;
@@ -1414,15 +1414,15 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     }
   }, [handleFocusAnnotation, onFocusAnnotationRef]);
 
-  // High-Resolution Snapshot Capture Engine
-  const captureHighResRender = useCallback((opts: { width: number; height: number; transparent: boolean; watermark: boolean }): string => {
+  // High-Resolution Snapshot & Multi-Angle 6-View Turnaround Contact Sheet Engine
+  const captureHighResRender = useCallback((opts: SnapshotCaptureOptions): string => {
     if (!rendererRef.current || !sceneRef.current) return '';
     const renderer = rendererRef.current;
     const scene = sceneRef.current;
     const cam = activeCameraRef.current || cameraRef.current;
     if (!cam) return '';
 
-    const { width, height, transparent, watermark } = opts;
+    const { width, height, transparent, watermark, mode = 'single' } = opts;
     const prevSize = new THREE.Vector2();
     renderer.getSize(prevSize);
     const prevClearColor = new THREE.Color();
@@ -1430,21 +1430,182 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     const prevClearAlpha = renderer.getClearAlpha();
     const prevBg = scene.background;
 
+    const renderActiveFrame = (targetW: number, targetH: number) => {
+      const useComposer = Boolean(
+        optionsRef.current.postProcessing?.enabled &&
+        composerRef.current &&
+        !transparent &&
+        renderPassRef.current &&
+        pixelPassRef.current
+      );
+      if (useComposer && composerRef.current && renderPassRef.current && pixelPassRef.current) {
+        composerRef.current.setSize(targetW, targetH);
+        renderPassRef.current.camera = cam;
+        pixelPassRef.current.camera = cam;
+        composerRef.current.render();
+      } else {
+        renderer.render(scene, cam);
+      }
+    };
+
+    if (mode === 'contact-sheet') {
+      const perspCam = cam as THREE.PerspectiveCamera;
+      const prevPos = cam.position.clone();
+      const prevQuat = cam.quaternion.clone();
+      const prevTarget = controlsRef.current?.target.clone() || new THREE.Vector3();
+      const prevAspect = 'aspect' in perspCam ? perspCam.aspect : 1;
+
+      const sheetCanvas = document.createElement('canvas');
+      sheetCanvas.width = width;
+      sheetCanvas.height = height;
+      const ctx = sheetCanvas.getContext('2d');
+      if (!ctx) return '';
+
+      if (!transparent) {
+        const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+        bgGrad.addColorStop(0, '#07090f');
+        bgGrad.addColorStop(1, '#0d1322');
+        ctx.fillStyle = bgGrad;
+        ctx.fillRect(0, 0, width, height);
+      } else {
+        ctx.clearRect(0, 0, width, height);
+      }
+
+      const headerH = Math.round(height * 0.085);
+      const footerH = Math.round(height * 0.06);
+      const pad = Math.round(Math.min(width, height) * 0.015);
+      const cols = 3;
+      const rows = 2;
+      const availW = width - pad * (cols + 1);
+      const availH = height - headerH - footerH - pad * (rows + 1);
+      const tileW = Math.max(120, Math.floor(availW / cols));
+      const tileH = Math.max(90, Math.floor(availH / rows));
+
+      const { center, distance } = getModelBoundsInfo();
+      const sheetDist = distance * 1.08;
+      const views: Array<{ label: string; pos: [number, number, number] }> = [
+        { label: 'FRONT (+Z)', pos: [center.x, center.y, center.z + sheetDist] },
+        { label: 'RIGHT (+X)', pos: [center.x + sheetDist, center.y, center.z] },
+        { label: '3/4 ISOMETRIC', pos: [center.x + sheetDist * 0.72, center.y + sheetDist * 0.58, center.z + sheetDist * 0.72] },
+        { label: 'BACK (-Z)', pos: [center.x, center.y, center.z - sheetDist] },
+        { label: 'LEFT (-X)', pos: [center.x - sheetDist, center.y, center.z] },
+        { label: 'TOP (+Y)', pos: [center.x + 0.001, center.y + sheetDist, center.z + 0.001] },
+      ];
+
+      renderer.setSize(tileW, tileH, false);
+      if ('aspect' in perspCam && typeof perspCam.updateProjectionMatrix === 'function') {
+        perspCam.aspect = tileW / tileH;
+        perspCam.updateProjectionMatrix();
+      }
+      if (transparent) {
+        scene.background = null;
+        renderer.setClearColor(0x000000, 0);
+      }
+
+      views.forEach((view, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const dx = pad + col * (tileW + pad);
+        const dy = headerH + pad + row * (tileH + pad);
+
+        cam.position.set(view.pos[0], view.pos[1], view.pos[2]);
+        cam.lookAt(center);
+        cam.updateMatrixWorld();
+
+        renderActiveFrame(tileW, tileH);
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(dx, dy, tileW, tileH, 12);
+        ctx.clip();
+        if (!transparent) {
+          ctx.fillStyle = '#0c0e14';
+          ctx.fillRect(dx, dy, tileW, tileH);
+        }
+        ctx.drawImage(renderer.domElement, dx, dy, tileW, tileH);
+        ctx.restore();
+
+        ctx.strokeStyle = idx === 2 ? 'rgba(245, 158, 11, 0.55)' : 'rgba(56, 189, 248, 0.3)';
+        ctx.lineWidth = Math.max(1.5, width / 1200);
+        ctx.beginPath();
+        ctx.roundRect(dx, dy, tileW, tileH, 12);
+        ctx.stroke();
+
+        const tagW = Math.round(tileW * 0.34);
+        const tagH = Math.max(22, Math.round(tileH * 0.085));
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+        ctx.beginPath();
+        ctx.roundRect(dx + 10, dy + 10, tagW, tagH, 6);
+        ctx.fill();
+        ctx.font = `bold ${Math.max(10, Math.round(tagH * 0.48))}px monospace`;
+        ctx.fillStyle = idx === 2 ? '#fbbf24' : '#38bdf8';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(view.label, dx + 18, dy + 10 + tagH / 2);
+      });
+
+      // Header Banner
+      const titleText = opts.assetTitle || assetTitle || importedName || 'PolyGen 3D Model';
+      ctx.font = `bold ${Math.max(16, Math.round(headerH * 0.36))}px sans-serif`;
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(titleText.toUpperCase(), pad, headerH * 0.44);
+
+      ctx.font = `${Math.max(11, Math.round(headerH * 0.22))}px monospace`;
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText('MULTI-ANGLE 6-VIEW CAD TURNAROUND PORTFOLIO SHEET', pad, headerH * 0.78);
+
+      if (opts.stats) {
+        const telemetry = `POLYS: ${opts.stats.polyCount.toLocaleString()}  |  VERTS: ${opts.stats.vertexCount.toLocaleString()}  |  SIZE: ${opts.stats.dimensions.x} × ${opts.stats.dimensions.y} × ${opts.stats.dimensions.z}m`;
+        ctx.font = `bold ${Math.max(11, Math.round(headerH * 0.22))}px monospace`;
+        ctx.fillStyle = '#38bdf8';
+        ctx.textAlign = 'right';
+        ctx.fillText(telemetry, width - pad, headerH * 0.56);
+      }
+
+      // Footer Branding
+      ctx.font = `${Math.max(10, Math.round(footerH * 0.3))}px sans-serif`;
+      ctx.fillStyle = '#64748b';
+      ctx.textAlign = 'left';
+      ctx.fillText(`Generated ${new Date().toISOString().split('T')[0]} • Shading: ${optionsRef.current.shadingMode.toUpperCase()}`, pad, height - footerH * 0.48);
+
+      if (watermark) {
+        ctx.font = `bold ${Math.max(11, Math.round(footerH * 0.34))}px sans-serif`;
+        ctx.fillStyle = '#f59e0b';
+        ctx.textAlign = 'right';
+        ctx.fillText('PolyGen 3D Studio', width - pad, height - footerH * 0.48);
+      }
+
+      // Restore Camera & Renderer State
+      cam.position.copy(prevPos);
+      cam.quaternion.copy(prevQuat);
+      if ('aspect' in perspCam && typeof perspCam.updateProjectionMatrix === 'function') {
+        perspCam.aspect = prevAspect;
+        perspCam.updateProjectionMatrix();
+      }
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(prevTarget);
+        controlsRef.current.update();
+      }
+      renderer.setSize(prevSize.x, prevSize.y, false);
+      if (composerRef.current) {
+        composerRef.current.setSize(prevSize.x, prevSize.y);
+      }
+      scene.background = prevBg;
+      renderer.setClearColor(prevClearColor, prevClearAlpha);
+      renderer.render(scene, cam);
+
+      return sheetCanvas.toDataURL('image/png');
+    }
+
     renderer.setSize(width, height, false);
     if (transparent) {
       scene.background = null;
       renderer.setClearColor(0x000000, 0);
     }
 
-    const useComposer = Boolean(optionsRef.current.postProcessing?.enabled && composerRef.current && !transparent && renderPassRef.current && pixelPassRef.current);
-    if (useComposer && composerRef.current && renderPassRef.current && pixelPassRef.current) {
-      composerRef.current.setSize(width, height);
-      renderPassRef.current.camera = cam;
-      pixelPassRef.current.camera = cam;
-      composerRef.current.render();
-    } else {
-      renderer.render(scene, cam);
-    }
+    renderActiveFrame(width, height);
 
     let dataUrl = renderer.domElement.toDataURL('image/png');
     if (watermark) {
@@ -1485,7 +1646,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     renderer.render(scene, cam);
 
     return dataUrl;
-  }, []);
+  }, [getModelBoundsInfo, assetTitle, importedName]);
 
   useEffect(() => {
     if (captureSnapshotRef) {

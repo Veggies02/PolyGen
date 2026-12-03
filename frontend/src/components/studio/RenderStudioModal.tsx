@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import type { LiveGeometryStats, SnapshotCaptureOptions } from '../../types';
 import { 
   X, 
   Camera, 
@@ -7,19 +8,16 @@ import {
   Sparkles, 
   Maximize2, 
   Sliders,
-  Image as ImageIcon
+  Image as ImageIcon,
+  LayoutGrid
 } from 'lucide-react';
 
 interface RenderStudioModalProps {
   isOpen: boolean;
   onClose: () => void;
   assetTitle?: string;
-  onCapture: (options: {
-    width: number;
-    height: number;
-    transparent: boolean;
-    watermark: boolean;
-  }) => string | null;
+  stats?: LiveGeometryStats;
+  onCapture: (options: SnapshotCaptureOptions) => string | null;
 }
 
 interface ResolutionPreset {
@@ -43,9 +41,11 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
   isOpen,
   onClose,
   assetTitle = 'PolyGen_Asset',
+  stats,
   onCapture,
 }) => {
   const [selectedPreset, setSelectedPreset] = useState<ResolutionPreset>(RESOLUTION_PRESETS[0]);
+  const [renderMode, setRenderMode] = useState<'single' | 'contact-sheet'>('single');
   const [transparent, setTransparent] = useState<boolean>(true);
   const [watermark, setWatermark] = useState<boolean>(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -54,7 +54,7 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
   // Generate initial render preview when modal opens
   useEffect(() => {
     if (isOpen) {
-      handleGenerateSnapshot(selectedPreset, transparent, watermark);
+      handleGenerateSnapshot(selectedPreset, transparent, watermark, renderMode);
     } else {
       setPreviewUrl(null);
     }
@@ -63,7 +63,8 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
   const handleGenerateSnapshot = (
     preset: ResolutionPreset,
     isTransparent: boolean,
-    isWatermark: boolean
+    isWatermark: boolean,
+    mode: 'single' | 'contact-sheet' = renderMode
   ) => {
     setIsRendering(true);
     setTimeout(() => {
@@ -73,6 +74,9 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
           height: preset.height,
           transparent: isTransparent,
           watermark: isWatermark,
+          mode,
+          assetTitle,
+          stats,
         });
         setPreviewUrl(dataUrl);
       } catch (err) {
@@ -86,7 +90,8 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
   const handleDownload = () => {
     if (!previewUrl) return;
     const cleanTitle = assetTitle.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const filename = `PolyGen_${cleanTitle}_${selectedPreset.id}_${Date.now()}.png`;
+    const modeTag = renderMode === 'contact-sheet' ? 'Turnaround_6View' : selectedPreset.id;
+    const filename = `PolyGen_${cleanTitle}_${modeTag}_${Date.now()}.png`;
 
     const a = document.createElement('a');
     a.href = previewUrl;
@@ -131,14 +136,58 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
         {/* Modal Body */}
         <div className="flex-1 overflow-y-auto p-6 grid grid-cols-1 md:grid-cols-12 gap-6">
           {/* Left Column: Preset & Export Options (5 cols) */}
-          <div className="md:col-span-5 flex flex-col gap-5">
+          <div className="md:col-span-5 flex flex-col gap-4">
+            {/* Capture Mode Selector: Single Frame vs 6-View Turnaround Contact Sheet */}
+            <div>
+              <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2 flex items-center gap-1.5">
+                <LayoutGrid className="w-3.5 h-3.5 text-cyan-400" />
+                Capture Output Layout
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => {
+                    setRenderMode('single');
+                    handleGenerateSnapshot(selectedPreset, transparent, watermark, 'single');
+                  }}
+                  className={`p-2.5 rounded-xl border text-left transition-all ${
+                    renderMode === 'single'
+                      ? 'bg-amber-950/40 border-amber-500/70 text-white shadow-sm'
+                      : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-xs">
+                    <Camera className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Single Camera</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">Active viewport frame</div>
+                </button>
+                <button
+                  onClick={() => {
+                    setRenderMode('contact-sheet');
+                    handleGenerateSnapshot(selectedPreset, transparent, watermark, 'contact-sheet');
+                  }}
+                  className={`p-2.5 rounded-xl border text-left transition-all ${
+                    renderMode === 'contact-sheet'
+                      ? 'bg-cyan-950/50 border-cyan-500/70 text-white shadow-sm'
+                      : 'bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-xs">
+                    <LayoutGrid className="w-3.5 h-3.5 text-cyan-400" />
+                    <span>6-View Sheet</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500 mt-0.5">3×2 CAD turnaround grid</div>
+                </button>
+              </div>
+            </div>
+
             {/* Resolution Presets */}
             <div>
               <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2 flex items-center gap-1.5">
                 <Maximize2 className="w-3.5 h-3.5 text-amber-400" />
                 Render Resolution Preset
               </label>
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1.5">
                 {RESOLUTION_PRESETS.map((p) => {
                   const isSelected = selectedPreset.id === p.id;
                   return (
@@ -146,9 +195,9 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
                       key={p.id}
                       onClick={() => {
                         setSelectedPreset(p);
-                        handleGenerateSnapshot(p, transparent, watermark);
+                        handleGenerateSnapshot(p, transparent, watermark, renderMode);
                       }}
-                      className={`p-3 rounded-xl border text-left transition-all flex items-center justify-between ${
+                      className={`p-2.5 rounded-xl border text-left transition-all flex items-center justify-between ${
                         isSelected
                           ? 'bg-amber-950/40 border-amber-500/70 text-white shadow-md shadow-amber-950/50'
                           : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:bg-slate-850 hover:border-slate-700'
@@ -177,7 +226,7 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
             </div>
 
             {/* Render Compositing Switches */}
-            <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-col gap-3">
+            <div className="p-3.5 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-col gap-3">
               <label className="text-xs font-bold text-slate-400 uppercase tracking-wider block flex items-center gap-1.5">
                 <Sliders className="w-3.5 h-3.5 text-cyan-400" />
                 Compositing & Alpha
@@ -193,7 +242,7 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
                   onClick={() => {
                     const next = !transparent;
                     setTransparent(next);
-                    handleGenerateSnapshot(selectedPreset, next, watermark);
+                    handleGenerateSnapshot(selectedPreset, next, watermark, renderMode);
                   }}
                   className={`w-10 h-6 rounded-full transition-colors relative p-0.5 ${
                     transparent ? 'bg-cyan-500' : 'bg-slate-800'
@@ -217,7 +266,7 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
                   onClick={() => {
                     const next = !watermark;
                     setWatermark(next);
-                    handleGenerateSnapshot(selectedPreset, transparent, next);
+                    handleGenerateSnapshot(selectedPreset, transparent, next, renderMode);
                   }}
                   className={`w-10 h-6 rounded-full transition-colors relative p-0.5 ${
                     watermark ? 'bg-amber-500' : 'bg-slate-800'
@@ -238,12 +287,23 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
                 <ImageIcon className="w-3.5 h-3.5 text-cyan-400" />
-                Render Preview
+                {renderMode === 'contact-sheet' ? '6-View Turnaround Contact Sheet Preview' : 'Render Preview'}
               </span>
               <span className="text-[10px] font-mono text-slate-500">
                 {selectedPreset.width} × {selectedPreset.height} • PNG
               </span>
             </div>
+
+            {stats && renderMode === 'contact-sheet' && (
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-300 bg-slate-950/60 border border-slate-800/80 rounded-lg px-3 py-1.5">
+                <span className="text-cyan-400 font-bold">Telemetry Stamp:</span>
+                <span>{stats.polyCount.toLocaleString()} tris</span>
+                <span>•</span>
+                <span>{stats.vertexCount.toLocaleString()} verts</span>
+                <span>•</span>
+                <span>{stats.dimensions.x} × {stats.dimensions.y} × {stats.dimensions.z}m</span>
+              </div>
+            )}
 
             {/* Checkerboard Preview Frame */}
             <div className="relative flex-1 min-h-[260px] rounded-xl border border-slate-800 overflow-hidden flex items-center justify-center bg-slate-950 p-2">
@@ -260,13 +320,17 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
               {isRendering ? (
                 <div className="flex flex-col items-center gap-2 text-slate-400">
                   <Sparkles className="w-6 h-6 text-amber-400 animate-spin" />
-                  <span className="text-xs font-medium">Synthesizing High-Res Frame...</span>
+                  <span className="text-xs font-medium">
+                    {renderMode === 'contact-sheet'
+                      ? 'Rendering 6-View Turnaround Matrix...'
+                      : 'Synthesizing High-Res Frame...'}
+                  </span>
                 </div>
               ) : previewUrl ? (
                 <img
                   src={previewUrl}
                   alt="Render Preview"
-                  className="max-h-[320px] max-w-full object-contain rounded-lg shadow-2xl relative z-10"
+                  className="max-h-[340px] max-w-full object-contain rounded-lg shadow-2xl relative z-10"
                 />
               ) : (
                 <div className="text-xs text-slate-500">No snapshot generated</div>
@@ -280,7 +344,11 @@ export const RenderStudioModal: React.FC<RenderStudioModalProps> = ({
               className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 shadow-xl shadow-amber-500/20 active:scale-[0.99] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Download className="w-4 h-4" />
-              <span>Download High-Res Snapshot ({selectedPreset.label})</span>
+              <span>
+                {renderMode === 'contact-sheet'
+                  ? `Download 6-View Portfolio Sheet (${selectedPreset.label})`
+                  : `Download High-Res Snapshot (${selectedPreset.label})`}
+              </span>
             </button>
           </div>
         </div>

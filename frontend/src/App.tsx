@@ -9,7 +9,8 @@ import type {
   TransformData,
   ModelAnnotation,
   MeasurementData,
-  LiveGeometryStats 
+  LiveGeometryStats,
+  SnapshotCaptureOptions 
 } from './types';
 import { api } from './api/client';
 import { Header } from './components/layout/Header';
@@ -71,7 +72,7 @@ export const App: React.FC = () => {
   const [annotations, setAnnotations] = useState<ModelAnnotation[]>([]);
   const [measurementData, setMeasurementData] = useState<MeasurementData | null>(null);
   const focusAnnotationRef = useRef<((ann: ModelAnnotation) => void) | null>(null);
-  const captureSnapshotRef = useRef<((options: { width: number; height: number; transparent: boolean; watermark: boolean }) => string) | null>(null);
+  const captureSnapshotRef = useRef<((options: SnapshotCaptureOptions) => string) | null>(null);
 
   // 3D Viewer Configuration
   const [viewerOptions, setViewerOptions] = useState<ViewerOptions>({
@@ -485,6 +486,7 @@ export const App: React.FC = () => {
         isOpen={isRenderStudioOpen}
         onClose={() => setIsRenderStudioOpen(false)}
         assetTitle={activeAsset?.title}
+        stats={liveStats}
         onCapture={(opts) => {
           if (captureSnapshotRef.current) {
             return captureSnapshotRef.current(opts);
