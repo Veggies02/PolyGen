@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import type { Asset } from '../../types';
 import { api } from '../../api/client';
+import { formatFileSizeKB } from '../../utils/format';
 import { AssetThumbnail } from './AssetThumbnail';
 import { 
   Search, 
@@ -359,7 +360,7 @@ export const AssetGalleryView: React.FC<AssetGalleryViewProps> = ({
                       </h3>
                       <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono mt-1">
                         <span>{asset.poly_count.toLocaleString()} F</span>
-                        <span>{(asset.file_size_bytes / 1024).toFixed(1)} KB</span>
+                        <span>{formatFileSizeKB(asset.file_size_bytes)}</span>
                       </div>
                     </div>
 
@@ -505,7 +506,9 @@ export const AssetGalleryView: React.FC<AssetGalleryViewProps> = ({
               </div>
               <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
                 <span className="text-[10px] text-slate-500 block uppercase">File Size</span>
-                <span className="font-bold text-white font-mono text-sm">{(selectedAsset.file_size_bytes / 1024).toFixed(1)} KB</span>
+                <span className="font-bold text-white font-mono text-sm">
+                  {formatFileSizeKB(selectedAsset.file_size_bytes)}
+                </span>
               </div>
             </div>
 

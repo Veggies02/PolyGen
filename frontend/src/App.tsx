@@ -26,10 +26,18 @@ import { PromptLabView } from './components/studio/PromptLabView';
 import { 
   CommandPaletteModal, 
   ConfigApiModal, 
-  HelpModal, 
-  PlanModal 
+  HelpModal
 } from './components/modals/ActionModals';
-import { AlertCircle, RefreshCw, Minimize2 } from 'lucide-react';
+import {
+  AlertCircle,
+  RefreshCw,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Sparkles,
+} from 'lucide-react';
 
 export const App: React.FC = () => {
   const [currentView, setCurrentView] = useState<'dashboard' | 'studio' | 'gallery' | 'promptlab'>('dashboard');
@@ -42,13 +50,48 @@ export const App: React.FC = () => {
   // Zen Mode state (Fullscreen Mixar Viewport)
   const [isZenMode, setIsZenMode] = useState<boolean>(false);
 
+  // Collapsible Workspace Panels (session-persisted)
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      const saved = sessionStorage.getItem('polygen.sidebarCollapsed');
+      return saved !== null ? saved === 'true' : (typeof window !== 'undefined' && window.innerWidth < 1280);
+    } catch {
+      return false;
+    }
+  });
+  const [isGeneratorOpen, setIsGeneratorOpen] = useState<boolean>(() => {
+    try {
+      const saved = sessionStorage.getItem('polygen.generatorOpen');
+      return saved !== null ? saved === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
+  const [isInspectorOpen, setIsInspectorOpen] = useState<boolean>(() => {
+    try {
+      const saved = sessionStorage.getItem('polygen.inspectorOpen');
+      return saved !== null ? saved === 'true' : true;
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try { sessionStorage.setItem('polygen.sidebarCollapsed', String(isSidebarCollapsed)); } catch {}
+  }, [isSidebarCollapsed]);
+  useEffect(() => {
+    try { sessionStorage.setItem('polygen.generatorOpen', String(isGeneratorOpen)); } catch {}
+  }, [isGeneratorOpen]);
+  useEffect(() => {
+    try { sessionStorage.setItem('polygen.inspectorOpen', String(isInspectorOpen)); } catch {}
+  }, [isInspectorOpen]);
+
   // Global Action Modals state
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [isConfigApiOpen, setIsConfigApiOpen] = useState<boolean>(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState<boolean>(false);
   const [isRenderStudioOpen, setIsRenderStudioOpen] = useState<boolean>(false);
   const [helpModalSection, setHelpModalSection] = useState<'guides' | 'faq' | 'support' | null>(null);
-  const [isPlanModalOpen, setIsPlanModalOpen] = useState<boolean>(false);
 
   // Live Three.js Geometry Telemetry
   const [liveStats, setLiveStats] = useState<{
@@ -122,7 +165,6 @@ export const App: React.FC = () => {
         setIsHistoryOpen(false);
         setIsRenderStudioOpen(false);
         setHelpModalSection(null);
-        setIsPlanModalOpen(false);
         if (isZenMode) {
           setIsZenMode(false);
         }
@@ -242,9 +284,10 @@ export const App: React.FC = () => {
           onSelectView={setCurrentView}
           onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onOpenHelp={(sec) => setHelpModalSection(sec)}
-          onOpenPlan={() => setIsPlanModalOpen(true)}
           onOpenConfigApi={() => setIsConfigApiOpen(true)}
           assetCount={assets.length}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
         />
       )}
 
@@ -328,10 +371,33 @@ export const App: React.FC = () => {
           )}
 
           {currentView === 'studio' && (
-            <div className="flex flex-col lg:flex-row h-full w-full overflow-hidden">
-              {/* Left Column: Tripo-style Generation Controls (hidden in Zen Mode) */}
-              {!isZenMode && (
-                <div className="w-full lg:w-96 p-4 border-r border-slate-800/80 bg-slate-950/90 overflow-y-auto flex flex-col gap-4 shrink-0">
+            <div className="flex flex-col xl:flex-row h-full w-full overflow-y-auto xl:overflow-hidden">
+              {/* Left Column: Collapsible Generation Controls (CSS-hidden when collapsed to preserve state & active jobs) */}
+              <div
+                aria-hidden={isZenMode || !isGeneratorOpen}
+                className={
+                  !isZenMode && isGeneratorOpen
+                    ? 'w-full xl:w-88 border-r border-slate-800/80 bg-slate-950/90 flex flex-col shrink-0 xl:h-full'
+                    : 'hidden'
+                }
+              >
+                <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between shrink-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                    <Sparkles className="w-4 h-4 text-amber-400" />
+                    <span>Generator</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsGeneratorOpen(false)}
+                    aria-label="Collapse generator panel"
+                    title="Collapse Generator Panel"
+                    className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="flex-1 xl:overflow-y-auto p-4 flex flex-col gap-4">
                   <PromptBox
                     prompt={generationSettings.prompt}
                     negativePrompt={generationSettings.negative_prompt || ''}
@@ -353,85 +419,140 @@ export const App: React.FC = () => {
                     disabled={activeJob?.status === 'synthesizing' || activeJob?.status === 'meshing'}
                   />
                 </div>
-              )}
-
-              {/* Center: Mixar 3D Studio Viewport */}
-              <div className="flex-1 relative flex flex-col min-w-0 h-[50vh] lg:h-full bg-[#0c0e14]">
-                <Canvas3D
-                  modelUrl={activeAsset ? api.getDownloadUrl(activeAsset.id, 'glb') : null}
-                  assetTitle={activeAsset?.title}
-                  assetId={activeAsset?.id}
-                  options={viewerOptions}
-                  onOptionsChange={setViewerOptions}
-                  onStatsCalculated={setLiveStats}
-                  onTransformChange={setTransformData}
-                  explodeFactor={explodeFactor}
-                  onExplodeChange={setExplodeFactor}
-                  annotations={annotations}
-                  onAnnotationsChange={setAnnotations}
-                  measurementData={measurementData}
-                  onMeasurementChange={setMeasurementData}
-                  onFocusAnnotationRef={focusAnnotationRef}
-                  captureSnapshotRef={captureSnapshotRef}
-                  isZenMode={isZenMode}
-                  onToggleZenMode={() => setIsZenMode(!isZenMode)}
-                  onAssetProcessed={handleAssetProcessed}
-                  className="w-full h-full"
-                />
-
-                {/* Bottom Model Quick-Switch Strip */}
-                {assets.length > 0 && !isZenMode && (
-                  <div className="absolute bottom-12 left-4 right-4 z-10 flex items-center gap-2 overflow-x-auto p-1.5 bg-slate-950/80 border border-slate-800/80 rounded-xl backdrop-blur-md">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase px-2 shrink-0">
-                      Models:
-                    </span>
-                    {assets.map((a) => (
-                      <button
-                        key={a.id}
-                        onClick={() => setActiveAsset(a)}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
-                          activeAsset?.id === a.id
-                            ? 'bg-amber-400 text-slate-950 font-bold shadow-sm shadow-amber-500/30'
-                            : 'bg-slate-900 hover:bg-slate-850 text-slate-300 border border-slate-800'
-                        }`}
-                      >
-                        {a.title}
-                      </button>
-                    ))}
-                  </div>
-                )}
               </div>
 
-              {/* Right Column: Model Inspector (hidden in Zen Mode) */}
-              {!isZenMode && (
-                <div className="w-full lg:w-80 p-4 border-l border-slate-800/80 bg-slate-950/90 overflow-y-auto shrink-0 flex flex-col gap-4">
-                  <ModelInspector
-                    asset={activeAsset}
-                    liveStats={liveStats}
+              {/* Center: Primary 3D Studio Viewport */}
+              <div className="order-first xl:order-none flex-1 relative flex flex-col min-w-0 h-[620px] xl:h-full shrink-0 xl:shrink bg-[#0c0e14]">
+                {/* Slim Studio Panel Toggle Strip */}
+                {!isZenMode && (
+                  <div className="h-9 px-3 bg-[#0d0f14] border-b border-slate-800/80 flex items-center justify-between text-xs shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsGeneratorOpen((prev) => !prev)}
+                      aria-expanded={isGeneratorOpen}
+                      aria-label={isGeneratorOpen ? 'Hide generator panel' : 'Show generator panel'}
+                      className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isGeneratorOpen
+                          ? 'bg-slate-900 border-slate-700 text-slate-200'
+                          : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {isGeneratorOpen ? (
+                        <PanelLeftClose className="w-3.5 h-3.5 text-amber-400" />
+                      ) : (
+                        <PanelLeftOpen className="w-3.5 h-3.5 text-amber-400" />
+                      )}
+                      <span>Generator</span>
+                    </button>
+
+                    <span className="text-[11px] text-slate-400 truncate px-3 hidden sm:inline">
+                      {activeAsset?.title || '3D Viewport'}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsInspectorOpen((prev) => !prev)}
+                      aria-expanded={isInspectorOpen}
+                      aria-label={isInspectorOpen ? 'Hide model inspector' : 'Show model inspector'}
+                      className={`px-2.5 py-1 rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        isInspectorOpen
+                          ? 'bg-slate-900 border-slate-700 text-slate-200'
+                          : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span>Inspector</span>
+                      {isInspectorOpen ? (
+                        <PanelRightClose className="w-3.5 h-3.5 text-cyan-400" />
+                      ) : (
+                        <PanelRightOpen className="w-3.5 h-3.5 text-cyan-400" />
+                      )}
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex-1 min-h-0 relative">
+                  <Canvas3D
+                    modelUrl={activeAsset ? api.getDownloadUrl(activeAsset.id, 'glb') : null}
+                    assetTitle={activeAsset?.title}
+                    assetId={activeAsset?.id}
                     options={viewerOptions}
                     onOptionsChange={setViewerOptions}
-                    onDeleteAsset={handleDeleteAsset}
-                    transformData={transformData}
+                    onStatsCalculated={setLiveStats}
+                    onTransformChange={setTransformData}
                     explodeFactor={explodeFactor}
                     onExplodeChange={setExplodeFactor}
                     annotations={annotations}
                     onAnnotationsChange={setAnnotations}
-                    onFocusAnnotation={(ann) => focusAnnotationRef.current?.(ann)}
                     measurementData={measurementData}
-                    onResetMeasurement={() => setMeasurementData(null)}
-                    onResetTransform={() => {
-                      setTransformData({
-                        position: [0, 0, 0],
-                        rotation: [0, 0, 0],
-                        scale: [1, 1, 1],
-                      });
-                      const resetBtn = document.querySelector('button[title*="Reset Position"]') as HTMLButtonElement;
-                      if (resetBtn) resetBtn.click();
-                    }}
-                    onCaptureSnapshot={() => setIsRenderStudioOpen(true)}
+                    onMeasurementChange={setMeasurementData}
+                    onFocusAnnotationRef={focusAnnotationRef}
+                    captureSnapshotRef={captureSnapshotRef}
+                    isZenMode={isZenMode}
+                    onToggleZenMode={() => setIsZenMode(!isZenMode)}
+                    onAssetProcessed={handleAssetProcessed}
+                    className="w-full h-full"
                   />
+
+                  {/* Bottom Model Quick-Switch Strip */}
+                  {assets.length > 0 && !isZenMode && (
+                    <div className="absolute bottom-12 left-4 right-4 z-10 flex items-center gap-2 overflow-x-auto p-1.5 bg-slate-950/80 border border-slate-800/80 rounded-xl backdrop-blur-md">
+                      <span className="text-[10px] font-bold text-slate-500 uppercase px-2 shrink-0">
+                        Models:
+                      </span>
+                      {assets.map((a) => (
+                        <button
+                          key={a.id}
+                          onClick={() => setActiveAsset(a)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
+                            activeAsset?.id === a.id
+                              ? 'bg-amber-400 text-slate-950 font-bold shadow-sm shadow-amber-500/30'
+                              : 'bg-slate-900 hover:bg-slate-850 text-slate-300 border border-slate-800'
+                          }`}
+                        >
+                          {a.title}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              )}
+              </div>
+
+              {/* Right Column: Collapsible Model Inspector (CSS-hidden when collapsed to preserve tab & inspection state) */}
+              <div
+                aria-hidden={isZenMode || !isInspectorOpen}
+                className={
+                  !isZenMode && isInspectorOpen
+                    ? 'w-full xl:w-80 border-l border-slate-800/80 bg-slate-950/90 shrink-0 flex flex-col xl:h-full'
+                    : 'hidden'
+                }
+              >
+                <ModelInspector
+                  asset={activeAsset}
+                  liveStats={liveStats}
+                  options={viewerOptions}
+                  onOptionsChange={setViewerOptions}
+                  onDeleteAsset={handleDeleteAsset}
+                  transformData={transformData}
+                  explodeFactor={explodeFactor}
+                  onExplodeChange={setExplodeFactor}
+                  annotations={annotations}
+                  onAnnotationsChange={setAnnotations}
+                  onFocusAnnotation={(ann) => focusAnnotationRef.current?.(ann)}
+                  measurementData={measurementData}
+                  onResetMeasurement={() => setMeasurementData(null)}
+                  onResetTransform={() => {
+                    setTransformData({
+                      position: [0, 0, 0],
+                      rotation: [0, 0, 0],
+                      scale: [1, 1, 1],
+                    });
+                    const resetBtn = document.querySelector('button[title*="Reset Position"]') as HTMLButtonElement;
+                    if (resetBtn) resetBtn.click();
+                  }}
+                  onCaptureSnapshot={() => setIsRenderStudioOpen(true)}
+                  onCollapse={() => setIsInspectorOpen(false)}
+                />
+              </div>
             </div>
           )}
         </main>
@@ -479,6 +600,9 @@ export const App: React.FC = () => {
         isOpen={isConfigApiOpen}
         onClose={() => setIsConfigApiOpen(false)}
         providers={providers}
+        stats={stats}
+        backendError={backendError}
+        onRetryConnection={loadInitialData}
       />
 
       {helpModalSection && (
@@ -488,11 +612,6 @@ export const App: React.FC = () => {
           section={helpModalSection}
         />
       )}
-
-      <PlanModal
-        isOpen={isPlanModalOpen}
-        onClose={() => setIsPlanModalOpen(false)}
-      />
 
       {/* 4K High-Res Render Studio Modal */}
       <RenderStudioModal

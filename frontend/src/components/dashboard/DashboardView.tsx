@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import type { Asset, StatsOverview, ProviderInfo } from '../../types';
+import { formatFileSizeKB } from '../../utils/format';
 import { 
   Box, 
   Sparkles, 
@@ -399,7 +400,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
               <div className="flex items-center justify-between text-[11px] text-slate-400 py-1 px-2 rounded-lg bg-slate-950/60 border border-slate-800/60 font-mono">
                 <span>{asset.poly_count.toLocaleString()} polys</span>
-                <span>{(asset.file_size_bytes / 1024).toFixed(1)} KB</span>
+                <span>{formatFileSizeKB(asset.file_size_bytes)}</span>
               </div>
             </div>
           ))}

@@ -7,7 +7,7 @@ export interface Asset {
   style: string;
   poly_count: number;
   vertex_count: number;
-  file_size_bytes: number;
+  file_size_bytes?: number | null;
   formats: {
     glb: string;
     obj: string;
@@ -207,6 +207,7 @@ export interface MeshProcessResponse {
   format_uploaded: string;
   poly_count: number;
   vertex_count: number;
+  file_size_bytes?: number | null;
   requested_texture_provider: string;
   actual_texture_provider: string;
   is_fallback: boolean;

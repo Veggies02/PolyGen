@@ -1,5 +1,5 @@
 import React from 'react';
-import { Box, ShieldCheck, Plus, History } from 'lucide-react';
+import { Box, Settings, Plus, History } from 'lucide-react';
 
 interface HeaderProps {
   currentView: string;
@@ -56,15 +56,14 @@ export const Header: React.FC<HeaderProps> = ({ currentView, onNavigateStudio, o
           </button>
         )}
 
-        {/* Interactive Demo Mode Badge */}
+        {/* Settings & Engine Status */}
         <button
           onClick={onOpenConfigApi}
-          title="Click to view or configure AI engines & API keys"
-          className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-medium cursor-pointer hover:bg-emerald-900/60 hover:border-emerald-400 transition-all shadow-sm"
+          title="Open Settings, System Status & AI Providers"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 text-xs font-medium cursor-pointer hover:bg-slate-800 hover:text-white transition-colors"
         >
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span className="hidden md:inline font-mono">DEMO MODE ACTIVE</span>
-          <span className="md:hidden font-mono">DEMO</span>
+          <Settings className="w-3.5 h-3.5 text-slate-400" />
+          <span className="hidden md:inline font-sans">Settings</span>
         </button>
 
         {/* New Generation CTA */}

@@ -80,6 +80,10 @@ class UVUnwrapper:
     Preserves spatial geometry while managing vertex duplication along UV seam boundaries.
     """
 
+    # Empirically measured threshold: xatlas C++ parameterization engine crashes (SIGSEGV)
+    # on meshes >= 198,000 faces due to recursion depth and half-edge indexing boundaries.
+    MAX_SAFE_FACES: int = 175_000
+
     @classmethod
     def unwrap(
         cls,
@@ -133,6 +137,28 @@ class UVUnwrapper:
 
         if orig_v_count < 3 or orig_f_count == 0:
             errors.append(f"Mesh has insufficient geometry for UV unwrapping ({orig_v_count} vertices, {orig_f_count} faces).")
+            validation = UVValidationReport(
+                is_valid=False,
+                has_uvs=False,
+                is_finite=False,
+                is_normalized=False,
+                has_face_correspondence=False,
+                geometry_preserved=False,
+                errors=errors,
+            )
+            return None, UVUnwrapResult(
+                success=False,
+                mesh_name=mesh_name,
+                validation=validation,
+                errors=errors,
+            )
+
+        if orig_f_count > cls.MAX_SAFE_FACES:
+            errors.append(
+                f"Mesh contains {orig_f_count:,} faces, exceeding xatlas native safe parameterization "
+                f"limit ({cls.MAX_SAFE_FACES:,} faces). Please decimate the mesh using QEM "
+                f"optimization prior to UV unwrapping."
+            )
             validation = UVValidationReport(
                 is_valid=False,
                 has_uvs=False,

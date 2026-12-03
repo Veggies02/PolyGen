@@ -126,6 +126,21 @@ def test_uv_coordinate_ranges():
 # 3. Invalid & Edge-Case Handling
 # ----------------------------------------------------------------------
 
+def test_uv_safe_face_limit():
+    """Meshes exceeding MAX_SAFE_FACES must return success=False and clear error without calling xatlas."""
+    from unittest.mock import MagicMock, patch
+    mock_mesh = MagicMock(spec=trimesh.Trimesh)
+    mock_mesh.vertices = np.zeros((100, 3), dtype=np.float32)
+    mock_mesh.faces = np.zeros((UVUnwrapper.MAX_SAFE_FACES + 1, 3), dtype=np.uint32)
+    
+    with patch("xatlas.Atlas") as mock_atlas:
+        unwrapped, result = UVUnwrapper.unwrap(mock_mesh, mesh_name="OversizedMesh")
+        assert result.success is False
+        assert unwrapped is None
+        assert any("exceeding xatlas native safe parameterization limit" in err for err in result.errors)
+        mock_atlas.assert_not_called()
+
+
 def test_empty_mesh_unwrap():
     """Unwrapping an empty mesh must return success=False and meaningful validation errors."""
     empty = trimesh.Trimesh(vertices=[], faces=[], process=False)

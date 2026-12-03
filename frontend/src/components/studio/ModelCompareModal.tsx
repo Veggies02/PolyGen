@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { Asset } from '../../types';
 import { api } from '../../api/client';
+import { formatFileSizeKB } from '../../utils/format';
 import { 
   X, 
   GitCompare, 
@@ -279,7 +280,14 @@ export const ModelCompareModal: React.FC<ModelCompareModalProps> = ({
   const polyDelta = assetB.poly_count - assetA.poly_count;
   const polyDeltaPercent = ((polyDelta / (assetA.poly_count || 1)) * 100).toFixed(1);
   const vertexDelta = assetB.vertex_count - assetA.vertex_count;
-  const sizeDeltaKB = ((assetB.file_size_bytes - assetA.file_size_bytes) / 1024).toFixed(1);
+  const hasSizes =
+    typeof assetA.file_size_bytes === 'number' &&
+    assetA.file_size_bytes > 0 &&
+    typeof assetB.file_size_bytes === 'number' &&
+    assetB.file_size_bytes > 0;
+  const sizeDeltaKB = hasSizes
+    ? (((assetB.file_size_bytes as number) - (assetA.file_size_bytes as number)) / 1024).toFixed(1)
+    : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-md animate-fadeIn">
@@ -482,17 +490,21 @@ export const ModelCompareModal: React.FC<ModelCompareModalProps> = ({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400 font-medium">GLTF File Size</span>
                   <span className="font-mono text-xs font-bold text-slate-300">
-                    {Number(sizeDeltaKB) > 0 ? `+${sizeDeltaKB} KB` : `${sizeDeltaKB} KB`}
+                    {sizeDeltaKB === null
+                      ? 'Unavailable'
+                      : Number(sizeDeltaKB) > 0
+                        ? `+${sizeDeltaKB} KB`
+                        : `${sizeDeltaKB} KB`}
                   </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2 mt-1">
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-[11px]">
                     <span className="text-slate-400 block text-[10px]">Model A:</span>
-                    <span className="font-mono text-slate-200">{(assetA.file_size_bytes / 1024).toFixed(1)} KB</span>
+                    <span className="font-mono text-slate-200">{formatFileSizeKB(assetA.file_size_bytes)}</span>
                   </div>
                   <div className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-[11px]">
                     <span className="text-slate-400 block text-[10px]">Model B:</span>
-                    <span className="font-mono text-slate-200">{(assetB.file_size_bytes / 1024).toFixed(1)} KB</span>
+                    <span className="font-mono text-slate-200">{formatFileSizeKB(assetB.file_size_bytes)}</span>
                   </div>
                 </div>
               </div>

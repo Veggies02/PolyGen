@@ -44,6 +44,7 @@ import {
   LayoutGrid
 } from 'lucide-react';
 import { api } from '../../api/client';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 import type {
   ViewerOptions,
   TransformData,
@@ -2012,15 +2013,30 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       const newGlbUrl = api.getDownloadUrl(response.asset_id, 'glb');
       setActiveModelUrl(newGlbUrl);
 
+      // Fetch persisted asset metadata to populate exact backend-stored file_size_bytes
+      let persistedAsset: Asset | null = null;
+      try {
+        persistedAsset = await api.getAsset(response.asset_id);
+      } catch (metaErr) {
+        console.warn('Could not fetch persisted asset metadata after processing:', metaErr);
+      }
+
+      const resolvedFileSizeBytes =
+        typeof persistedAsset?.file_size_bytes === 'number' && persistedAsset.file_size_bytes > 0
+          ? persistedAsset.file_size_bytes
+          : typeof response.file_size_bytes === 'number' && response.file_size_bytes > 0
+            ? response.file_size_bytes
+            : null;
+
       // Notify parent App component
       if (onAssetProcessed) {
         const newAsset: Asset = {
           id: response.asset_id,
-          title: response.title,
-          prompt: texturePrompt.trim() || `${response.texture_style || 'scifi'} textured model`,
-          style: response.texture_style || 'scifi',
-          tags: [response.format_uploaded, response.actual_texture_provider, response.texture_style || 'scifi'],
-          created_at: new Date().toISOString(),
+          title: persistedAsset?.title || response.title,
+          prompt: persistedAsset?.prompt || texturePrompt.trim() || `${response.texture_style || 'scifi'} textured model`,
+          style: persistedAsset?.style || response.texture_style || 'scifi',
+          tags: persistedAsset?.tags || [response.format_uploaded, response.actual_texture_provider, response.texture_style || 'scifi'],
+          created_at: persistedAsset?.created_at || new Date().toISOString(),
           poly_count: response.poly_count,
           vertex_count: response.vertex_count,
           formats: {
@@ -2028,10 +2044,11 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
             obj: response.formats?.obj || api.getDownloadUrl(response.asset_id, 'obj'),
             stl: response.formats?.stl || api.getDownloadUrl(response.asset_id, 'stl'),
           },
-          file_size_bytes: 0,
+          file_size_bytes: resolvedFileSizeBytes,
           provider: response.actual_texture_provider,
           is_demo: false,
           attributes: {
+            ...(persistedAsset?.attributes || {}),
             optimization_metrics: response.metrics.optimization,
             validation: {
               is_watertight: response.metrics.is_watertight,
@@ -2544,37 +2561,13 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           </div>
         )}
 
-        {/* VIEWPORT HOTKEY & MODE HUD */}
-        <div className="absolute top-4 left-20 z-20 hidden md:flex items-center gap-2 px-3 py-1 bg-slate-950/85 backdrop-blur-md border border-slate-800/80 rounded-xl text-[10px] text-slate-400 font-mono shadow-xl">
+        {/* COMPACT VIEWPORT MODE PILL */}
+        <div className="absolute top-4 left-20 z-20 hidden md:flex items-center gap-2 px-3 py-1 bg-slate-950/85 backdrop-blur-md border border-slate-800/80 rounded-xl text-[10px] text-slate-400 font-mono shadow-lg">
           <span className="text-cyan-400 font-bold uppercase tracking-wider">{activeTool}</span>
           <span className="text-slate-700">|</span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">G</kbd> Move
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">R</kbd> Rotate
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">S</kbd> Scale
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">E</kbd> Explode
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">X</kbd> Slice
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">M</kbd> Measure
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">A</kbd> Pin
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">C</kbd> {options.cameraProjection === 'orthographic' ? 'Ortho' : 'Persp'}
-          </span>
-          <span className="text-slate-300 flex items-center gap-1">
-            <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[9px] text-slate-200 border border-slate-700 font-mono">Space</kbd> Spin
-          </span>
+          <span className="text-slate-300">G / R / S</span>
+          <span className="text-slate-700">•</span>
+          <span className="text-slate-300">C: {options.cameraProjection === 'orthographic' ? 'Ortho' : 'Persp'}</span>
         </div>
 
         {/* LEFT FLOATING MIXAR TOOLBAR */}
@@ -3112,7 +3105,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
 
         {/* UV ATLAS WIREFRAME INSPECTOR PANEL */}
         {activeTab === 'uv' && (
-          <div className="absolute right-4 top-24 bottom-20 z-20 w-80 max-h-[calc(100%-10rem)] bg-slate-950/90 backdrop-blur-md border border-sky-500/30 rounded-2xl shadow-2xl p-3 flex flex-col gap-2.5 text-xs text-slate-300 overflow-y-auto">
+          <div className="absolute right-4 top-32 z-20 w-80 max-w-[calc(100%-5rem)] max-h-[calc(100%-15rem)] bg-slate-950/90 backdrop-blur-md border border-sky-500/30 rounded-2xl shadow-2xl p-3 flex flex-col gap-2.5 text-xs text-slate-300 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
               <div className="flex items-center gap-1.5 font-semibold text-white">
                 <Layers className="w-4 h-4 text-sky-400" />
@@ -3174,7 +3167,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
 
         {/* TEXTURING ENGINE & QEM STUDIO PANEL */}
         {activeTab === 'texturing' && (
-          <div className="absolute right-4 top-24 bottom-18 z-20 w-96 max-h-[calc(100%-10rem)] bg-slate-950/95 backdrop-blur-md border border-indigo-500/40 rounded-2xl shadow-2xl p-4 flex flex-col gap-3 text-xs text-slate-300 overflow-y-auto">
+          <div className="absolute right-4 top-32 z-20 w-96 max-w-[calc(100%-5rem)] max-h-[calc(100%-15rem)] bg-slate-950/95 backdrop-blur-md border border-indigo-500/40 rounded-2xl shadow-2xl p-4 flex flex-col gap-3 text-xs text-slate-300 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
               <div className="flex items-center gap-1.5 font-semibold text-white">
                 <Sparkles className="w-4 h-4 text-indigo-400" />
@@ -3474,86 +3467,96 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
               </select>
             </div>
 
-            {/* Custom Texture Prompt */}
-            <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                Custom Texture Prompt
-              </label>
-              <input
-                type="text"
-                value={texturePrompt}
-                onChange={(e) => setTexturePrompt(e.target.value)}
-                placeholder="e.g. seamless brushed titanium with glowing cyan conduits"
-                className="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500"
-              />
-            </div>
+            {/* Collapsible PBR & Resolution Options */}
+            <CollapsibleSection
+              title="PBR & Resolution Options"
+              defaultOpen={false}
+              badge={<span className="text-[10px] font-mono text-indigo-300">{textureResolution}px</span>}
+            >
+              <div className="flex flex-col gap-2.5 pt-1">
+                {/* Custom Texture Prompt */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                    Custom Texture Prompt
+                  </label>
+                  <input
+                    type="text"
+                    value={texturePrompt}
+                    onChange={(e) => setTexturePrompt(e.target.value)}
+                    placeholder="e.g. seamless brushed titanium with glowing cyan conduits"
+                    className="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
 
-            {/* Resolution & PBR Tuning */}
-            <div className="grid grid-cols-2 gap-2">
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                  Resolution
+                {/* Resolution & PBR Tuning */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Resolution
+                    </label>
+                    <div className="flex items-center gap-1">
+                      {[256, 512, 1024].map((res) => (
+                        <button
+                          key={res}
+                          type="button"
+                          onClick={() => setTextureResolution(res)}
+                          className={`flex-1 py-1 rounded-lg text-xs font-mono font-medium transition-all ${
+                            textureResolution === res
+                              ? 'bg-indigo-600 text-white font-bold'
+                              : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {res}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-400 uppercase">Metallic</span>
+                      <span className="font-mono text-indigo-400">{metallicFactor.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={metallicFactor}
+                      onChange={(e) => setMetallicFactor(parseFloat(e.target.value))}
+                      className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-400 uppercase">Roughness</span>
+                    <span className="font-mono text-indigo-400">{roughnessFactor.toFixed(2)}</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={roughnessFactor}
+                    onChange={(e) => setRoughnessFactor(parseFloat(e.target.value))}
+                    className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
+                  />
+                </div>
+
+                {/* Fallback Checkbox */}
+                <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={fallbackToProcedural}
+                    onChange={(e) => setFallbackToProcedural(e.target.checked)}
+                    className="accent-indigo-500 rounded"
+                  />
+                  <span>Allow procedural fallback if neural model is busy</span>
                 </label>
-                <div className="flex items-center gap-1">
-                  {[256, 512, 1024].map((res) => (
-                    <button
-                      key={res}
-                      onClick={() => setTextureResolution(res)}
-                      className={`flex-1 py-1 rounded-lg text-xs font-mono font-medium transition-all ${
-                        textureResolution === res
-                          ? 'bg-indigo-600 text-white font-bold'
-                          : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {res}
-                    </button>
-                  ))}
-                </div>
               </div>
-
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-semibold text-slate-400 uppercase">Metallic</span>
-                  <span className="font-mono text-indigo-400">{metallicFactor.toFixed(2)}</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={metallicFactor}
-                  onChange={(e) => setMetallicFactor(parseFloat(e.target.value))}
-                  className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-400 uppercase">Roughness</span>
-                <span className="font-mono text-indigo-400">{roughnessFactor.toFixed(2)}</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={roughnessFactor}
-                onChange={(e) => setRoughnessFactor(parseFloat(e.target.value))}
-                className="w-full accent-indigo-500 h-1.5 bg-slate-800 rounded-lg cursor-pointer"
-              />
-            </div>
-
-            {/* Fallback Checkbox */}
-            <label className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={fallbackToProcedural}
-                onChange={(e) => setFallbackToProcedural(e.target.checked)}
-                className="accent-indigo-500 rounded"
-              />
-              <span>Allow procedural fallback if neural model is busy</span>
-            </label>
+            </CollapsibleSection>
 
             {/* Action Button */}
             <button
@@ -3724,10 +3727,10 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
         )}
 
         {/* FLOATING BOTTOM TRIPO/MIXAR PILL UTILITY BAR */}
-        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 p-1.5 bg-slate-950/90 border border-slate-800/90 rounded-2xl shadow-2xl backdrop-blur-md text-xs text-slate-300">
+        <div className="absolute bottom-14 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 max-w-[calc(100%-1.5rem)] overflow-x-auto whitespace-nowrap p-1.5 bg-slate-950/90 border border-slate-800/90 rounded-2xl shadow-2xl backdrop-blur-md text-xs text-slate-300">
           <button
             onClick={() => onOptionsChange?.({ ...options, wireframe: !options.wireframe })}
-            className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
+            className={`shrink-0 px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
               options.wireframe
                 ? 'bg-cyan-950/80 border-cyan-500/60 text-cyan-300'
                 : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -3740,7 +3743,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           <button
             onClick={() => onOptionsChange?.({ ...options, wireframeOverlay: !options.wireframeOverlay })}
             title="Toggle Wireframe Edge Overlay on Shaded Geometry"
-            className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
+            className={`shrink-0 px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
               options.wireframeOverlay
                 ? 'bg-emerald-950/80 border-emerald-500/60 text-emerald-300 shadow-sm'
                 : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -3752,7 +3755,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
 
           <button
             onClick={() => onOptionsChange?.({ ...options, grid: !options.grid })}
-            className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
+            className={`shrink-0 px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
               options.grid
                 ? 'bg-cyan-950/80 border-cyan-500/60 text-cyan-300'
                 : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -3764,7 +3767,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
 
           <button
             onClick={() => onOptionsChange?.({ ...options, autoRotate: !options.autoRotate })}
-            className={`px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
+            className={`shrink-0 px-3 py-1.5 rounded-xl border flex items-center gap-1.5 transition-all ${
               options.autoRotate
                 ? 'bg-cyan-950/80 border-cyan-500/60 text-cyan-300'
                 : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200'
@@ -3775,7 +3778,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           </button>
 
           {/* Key Light Orbit Slider */}
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/60 border border-slate-800 text-slate-400">
+          <div className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900/60 border border-slate-800 text-slate-400">
             <Sun className="w-3.5 h-3.5 text-amber-400" />
             <input
               type="range"
@@ -3793,7 +3796,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
           <select
             value={options.shadingMode}
             onChange={(e) => onOptionsChange?.({ ...options, shadingMode: e.target.value as any })}
-            className="bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer"
+            className="shrink-0 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none cursor-pointer"
           >
             <option value="pbr">PBR Shaded</option>
             <option value="clay">Clay Studio</option>
