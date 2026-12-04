@@ -44,10 +44,13 @@ import {
   Sun,
   LayoutGrid,
   Bookmark,
-  Sparkles
+  Sparkles,
+  Activity,
+  Keyboard
 } from 'lucide-react';
 import { api } from '../../api/client';
 import type { ViewerOptions, TransformData, ModelAnnotation, MeasurementData, CameraBookmark, EnvironmentPreset, SubmeshNode, LiveGeometryStats, SnapshotCaptureOptions } from '../../types';
+import { ViewportHudOverlays, type WebGLPerfMetrics } from './ViewportHudOverlays';
 
 function createProceduralMatcapTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -463,6 +466,23 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
 
   const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [showProfiler, setShowProfiler] = useState<boolean>(false);
+  const showProfilerRef = useRef<boolean>(false);
+  showProfilerRef.current = showProfiler;
+  const [showShortcuts, setShowShortcuts] = useState<boolean>(false);
+  const [perfStats, setPerfStats] = useState<WebGLPerfMetrics>({
+    fps: 60,
+    frameTimeMs: 16.7,
+    drawCalls: 0,
+    triangles: 0,
+    geometries: 0,
+    textures: 0,
+    programs: 0,
+    fpsHistory: [60, 60, 60],
+  });
+  const perfFramesRef = useRef<number>(0);
+  const perfLastSampleRef = useRef<number>(performance.now());
+  const fpsHistoryRef = useRef<number[]>([60, 60, 60]);
 
   // Studio tabs and tools
   const [activeTab, setActiveTab] = useState<'modeling' | 'uv' | 'texturing'>('modeling');
@@ -897,6 +917,32 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
         }
       }
       drawOrientationGizmo();
+
+      // Throttled 500ms WebGL GPU Performance Sampling (active only when profiler HUD is open)
+      if (showProfilerRef.current && rendererRef.current) {
+        perfFramesRef.current += 1;
+        const now = performance.now();
+        const elapsedMs = now - perfLastSampleRef.current;
+        if (elapsedMs >= 500) {
+          const fps = Math.max(1, Math.round((perfFramesRef.current * 1000) / elapsedMs));
+          const frameTimeMs = elapsedMs / Math.max(1, perfFramesRef.current);
+          const info = rendererRef.current.info;
+          const nextHistory = [...fpsHistoryRef.current.slice(-23), fps];
+          fpsHistoryRef.current = nextHistory;
+          setPerfStats({
+            fps,
+            frameTimeMs,
+            drawCalls: info.render.calls,
+            triangles: info.render.triangles,
+            geometries: info.memory.geometries,
+            textures: info.memory.textures,
+            programs: info.programs?.length || 0,
+            fpsHistory: nextHistory,
+          });
+          perfFramesRef.current = 0;
+          perfLastSampleRef.current = now;
+        }
+      }
 
       // Screen space projections for 3D annotations
       if (containerRef.current && effectiveAnnotationsRef.current.length > 0 && cam) {
@@ -1778,7 +1824,14 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       } else if (e.key === 's' || e.key === 'S') {
         setActiveTool('scale');
       } else if (e.key === 'q' || e.key === 'Q' || e.key === 'Escape') {
+        if (e.key === 'Escape') {
+          setShowShortcuts(false);
+        }
         setActiveTool('select');
+      } else if (e.key === 'p' || e.key === 'P') {
+        setShowProfiler((prev) => !prev);
+      } else if (e.key === '?' || e.key === 'h' || e.key === 'H') {
+        setShowShortcuts((prev) => !prev);
       } else if (e.key === 'e' || e.key === 'E') {
         setActiveTool((prev) => (prev === 'explode' ? 'select' : 'explode'));
       } else if (e.key === 'x' || e.key === 'X') {
@@ -3606,6 +3659,33 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
         {/* TOP-RIGHT 3D ORIENTATION GIZMO (X/Y/Z) & CAMERA BOOKMARKS */}
         <div className="absolute right-4 top-4 z-20 flex flex-col items-end gap-2">
           <div className="flex items-center gap-2">
+            {/* Keyboard Shortcuts Guide Toggle */}
+            <button
+              onClick={() => setShowShortcuts((prev) => !prev)}
+              className={`px-2 py-1.5 rounded-xl border flex items-center gap-1 text-[10px] font-semibold backdrop-blur-md shadow-xl transition-all ${
+                showShortcuts
+                  ? 'bg-cyan-950/80 border-cyan-500/70 text-cyan-300'
+                  : 'bg-slate-950/80 border-slate-800/80 text-slate-300 hover:text-white hover:border-slate-700'
+              }`}
+              title="3D Viewport Keyboard Shortcuts [?]"
+            >
+              <Keyboard className="w-3 h-3 text-cyan-400" />
+            </button>
+
+            {/* Real-Time WebGL GPU Profiler Toggle */}
+            <button
+              onClick={() => setShowProfiler((prev) => !prev)}
+              className={`px-2 py-1.5 rounded-xl border flex items-center gap-1 text-[10px] font-semibold backdrop-blur-md shadow-xl transition-all ${
+                showProfiler
+                  ? 'bg-emerald-950/80 border-emerald-500/70 text-emerald-300'
+                  : 'bg-slate-950/80 border-slate-800/80 text-slate-300 hover:text-white hover:border-slate-700'
+              }`}
+              title="Toggle WebGL GPU Performance Profiler [P]"
+            >
+              <Activity className="w-3 h-3 text-emerald-400" />
+              <span className="hidden sm:inline">GPU</span>
+            </button>
+
             {/* Camera Bookmarks Flyout Toggle */}
             <button
               onClick={() => setShowBookmarksPanel((prev) => !prev)}
@@ -3942,6 +4022,17 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
             <span>{loadError}</span>
           </div>
         )}
+
+        {/* WebGL GPU Profiler HUD & Keyboard Shortcuts Cheat-Sheet */}
+        <ViewportHudOverlays
+          showProfiler={showProfiler}
+          onCloseProfiler={() => setShowProfiler(false)}
+          perfStats={perfStats}
+          postProcessingActive={Boolean(options.postProcessing?.enabled)}
+          quadViewActive={isQuadView}
+          showShortcuts={showShortcuts}
+          onCloseShortcuts={() => setShowShortcuts(false)}
+        />
       </div>
 
       {/* 3. BOTTOM MIXAR TIMELINE & MOTION CONTROL BAR */}
