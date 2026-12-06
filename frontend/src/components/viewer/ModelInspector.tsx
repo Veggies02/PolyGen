@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import type { Asset, ViewerOptions, TransformData, ModelAnnotation, MeasurementData } from '../../types';
 import { api } from '../../api/client';
+import { formatFileSizeKB } from '../../utils/format';
+import { CollapsibleSection } from '../common/CollapsibleSection';
 import { 
   Download, 
   Box, 
@@ -25,7 +27,10 @@ import {
   Printer,
   CheckCircle2,
   AlertTriangle,
-  Activity
+  Gauge,
+  Sparkles,
+  Play,
+  PanelRightClose
 } from 'lucide-react';
 import { MaterialShaderStudio } from '../studio/MaterialShaderStudio';
 
@@ -38,6 +43,7 @@ interface ModelInspectorProps {
     materialCount: number;
     surfaceArea?: number;
     volume?: number;
+    animationClips?: string[];
   };
   options?: ViewerOptions;
   onOptionsChange?: (options: ViewerOptions) => void;
@@ -52,6 +58,7 @@ interface ModelInspectorProps {
   onFocusAnnotation?: (annotation: ModelAnnotation) => void;
   measurementData?: MeasurementData | null;
   onResetMeasurement?: () => void;
+  onCollapse?: () => void;
 }
 
 export const ModelInspector: React.FC<ModelInspectorProps> = ({ 
@@ -69,18 +76,36 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
   onAnnotationsChange,
   onFocusAnnotation,
   measurementData,
-  onResetMeasurement
+  onResetMeasurement,
+  onCollapse
 }) => {
   const [activeTab, setActiveTab] = useState<'info' | 'shaders' | 'transforms' | 'annotations'>('info');
 
   if (!asset) {
     return (
-      <div className="p-4 bg-slate-900/90 border border-slate-800/80 rounded-xl backdrop-blur-md text-xs text-slate-400">
-        <div className="flex items-center gap-2 mb-2 text-slate-300 font-medium">
-          <Info className="w-4 h-4 text-cyan-400" />
-          <span>Model Inspector</span>
+      <div className="flex flex-col h-full text-xs text-slate-400">
+        <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2 text-slate-200 font-semibold">
+            <Info className="w-4 h-4 text-cyan-400" />
+            <span>Model Inspector</span>
+          </div>
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="Collapse inspector"
+              title="Collapse Inspector"
+              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
-        <p className="text-slate-500">Select or generate an asset to inspect topology, PBR materials, and export options.</p>
+        <div className="p-4">
+          <p className="text-slate-500 leading-relaxed">
+            Select or generate an asset to inspect topology, materials, transforms, and export options.
+          </p>
+        </div>
       </div>
     );
   }
@@ -89,59 +114,87 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
   const vertexCount = liveStats?.vertexCount || asset.vertex_count;
 
   return (
-    <div className="p-4 bg-slate-900/90 border border-slate-800/80 rounded-xl backdrop-blur-md text-xs flex flex-col gap-4 text-slate-300">
-      {/* Tab Switcher: Info vs Shaders */}
-      <div className="flex items-center gap-1 p-1 bg-slate-950 rounded-xl border border-slate-800">
-        <button
-          onClick={() => setActiveTab('info')}
-          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
-            activeTab === 'info'
-              ? 'bg-slate-800 text-white shadow-sm'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Box className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Geometry</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('shaders')}
-          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
-            activeTab === 'shaders'
-              ? 'bg-amber-950/50 text-amber-300 border border-amber-500/40 shadow-sm'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Palette className="w-3.5 h-3.5 text-amber-400" />
-          <span>Shaders</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('transforms')}
-          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
-            activeTab === 'transforms'
-              ? 'bg-lime-950/50 text-lime-300 border border-lime-500/40 shadow-sm'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Sliders className="w-3.5 h-3.5 text-lime-400" />
-          <span>Transform</span>
-        </button>
-        <button
-          onClick={() => setActiveTab('annotations')}
-          className={`flex-1 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 ${
-            activeTab === 'annotations'
-              ? 'bg-cyan-950/50 text-cyan-300 border border-cyan-500/40 shadow-sm'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <MapPin className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Inspect</span>
-          {annotations.length > 0 && (
-            <span className="w-4 h-4 rounded-full bg-cyan-500 text-slate-950 text-[10px] font-bold flex items-center justify-center">
-              {annotations.length}
-            </span>
-          )}
-        </button>
+    <div className="flex flex-col h-full text-xs text-slate-300">
+      {/* Inspector Header */}
+      <div className="px-4 py-3 border-b border-slate-800/80 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Box className="w-4 h-4 text-cyan-400 shrink-0" />
+          <span className="font-semibold text-white truncate">Model Inspector</span>
+        </div>
+        {onCollapse && (
+          <button
+            type="button"
+            onClick={onCollapse}
+            aria-label="Collapse inspector"
+            title="Collapse Inspector"
+            className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors shrink-0 cursor-pointer"
+          >
+            <PanelRightClose className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
+
+      {/* Aligned 4-Tab Switcher */}
+      <div className="px-4 pt-3 shrink-0">
+        <div className="grid grid-cols-4 gap-1 p-1 bg-slate-900 rounded-xl border border-slate-800">
+          <button
+            type="button"
+            onClick={() => setActiveTab('info')}
+            className={`py-1.5 px-1 rounded-lg text-[10px] font-semibold transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              activeTab === 'info'
+                ? 'bg-slate-800 text-white'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Geometry</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('shaders')}
+            className={`py-1.5 px-1 rounded-lg text-[10px] font-semibold transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              activeTab === 'shaders'
+                ? 'bg-slate-800 text-amber-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5 text-amber-400" />
+            <span>Materials</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('transforms')}
+            className={`py-1.5 px-1 rounded-lg text-[10px] font-semibold transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              activeTab === 'transforms'
+                ? 'bg-slate-800 text-lime-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5 text-lime-400" />
+            <span>Transform</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('annotations')}
+            className={`relative py-1.5 px-1 rounded-lg text-[10px] font-semibold transition-colors flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+              activeTab === 'annotations'
+                ? 'bg-slate-800 text-cyan-300'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <MapPin className="w-3.5 h-3.5 text-cyan-400" />
+            <span>Inspect</span>
+            {annotations.length > 0 && (
+              <span className="absolute top-1 right-1 w-3.5 h-3.5 rounded-full bg-cyan-500 text-slate-950 text-[9px] font-bold flex items-center justify-center">
+                {annotations.length}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Tab Content */}
+      <div className="flex-1 overflow-y-auto px-4 py-3 flex flex-col gap-3">
 
       {activeTab === 'shaders' && options && onOptionsChange && (
         <MaterialShaderStudio
@@ -529,7 +582,7 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
             </p>
           </div>
 
-          {/* Geometry Metrics */}
+          {/* Primary Geometry & Dimensions (Frequently Relevant) */}
           <div className="grid grid-cols-2 gap-2">
             <div className="p-2.5 rounded-lg bg-slate-800/40 border border-slate-800/80">
               <div className="flex items-center gap-1.5 text-slate-400 mb-1">
@@ -563,81 +616,199 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
                 <span className="text-[10px] uppercase tracking-wider">File Size</span>
               </div>
               <span className="text-xs font-mono text-slate-200">
-                {(asset.file_size_bytes / 1024).toFixed(1)} KB
-              </span>
-            </div>
-
-            {/* Surface Area */}
-            <div className="p-2.5 rounded-lg bg-slate-800/40 border border-slate-800/80">
-              <div className="flex items-center gap-1.5 text-slate-400 mb-1">
-                <Activity className="w-3.5 h-3.5 text-amber-400" />
-                <span className="text-[10px] uppercase tracking-wider">Surface Area</span>
-              </div>
-              <span className="text-xs font-mono text-amber-300">
-                {liveStats?.surfaceArea != null ? `${liveStats.surfaceArea} m²` : '—'}
-              </span>
-            </div>
-
-            {/* Mesh Volume */}
-            <div className="p-2.5 rounded-lg bg-slate-800/40 border border-slate-800/80">
-              <div className="flex items-center gap-1.5 text-slate-400 mb-1">
-                <Printer className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="text-[10px] uppercase tracking-wider">Mesh Volume</span>
-              </div>
-              <span className="text-xs font-mono text-emerald-300">
-                {liveStats?.volume != null ? `${liveStats.volume} m³` : '—'}
+                {formatFileSizeKB(asset.file_size_bytes)}
               </span>
             </div>
           </div>
 
-          {/* 3D Print Watertight Slicing Diagnostics */}
-          <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex flex-col gap-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-white flex items-center gap-1.5">
-                <Printer className="w-3.5 h-3.5 text-cyan-400" />
-                3D Slicing & Print Diagnostics
-              </span>
-              {liveStats?.volume && liveStats.volume > 0.0001 ? (
-                <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-400 bg-emerald-950/50 border border-emerald-500/40 px-2 py-0.5 rounded-full">
-                  <CheckCircle2 className="w-3 h-3" />
-                  Watertight
-                </span>
-              ) : (
-                <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-400 bg-amber-950/50 border border-amber-500/40 px-2 py-0.5 rounded-full">
-                  <AlertTriangle className="w-3 h-3" />
-                  Open Mesh Hull
-                </span>
-              )}
-            </div>
+          {/* Collapsible Advanced Telemetry Sections */}
+          <div className="flex flex-col gap-2">
+            {/* Mesh Diagnostics & 3D Print Slicing */}
+            <CollapsibleSection
+              title="Mesh Diagnostics"
+              icon={<Printer className="w-3.5 h-3.5 text-cyan-400" />}
+              defaultOpen={false}
+              badge={
+                liveStats?.volume && liveStats.volume > 0.0001 ? (
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-emerald-400">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Watertight
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-amber-400">
+                    <AlertTriangle className="w-3 h-3" />
+                    Open Hull
+                  </span>
+                )
+              }
+            >
+              <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+                <div>
+                  <span className="text-slate-500 block text-[10px]">Surface Area:</span>
+                  <span className="font-mono text-amber-300">
+                    {liveStats?.surfaceArea != null ? `${liveStats.surfaceArea} m²` : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">Mesh Volume:</span>
+                  <span className="font-mono text-emerald-300">
+                    {liveStats?.volume != null ? `${liveStats.volume} m³` : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">Print Material Vol:</span>
+                  <span className="font-mono text-slate-200">
+                    {liveStats?.volume != null ? `${(liveStats.volume * 1000000).toFixed(1)} cm³` : 'N/A'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">Print Surface:</span>
+                  <span className="font-mono text-slate-200">
+                    {liveStats?.surfaceArea != null ? `${(liveStats.surfaceArea * 10000).toFixed(1)} cm²` : 'N/A'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">A/V Ratio:</span>
+                  <span className="font-mono text-slate-200">
+                    {liveStats?.surfaceArea && liveStats?.volume && liveStats.volume > 0
+                      ? `${(liveStats.surfaceArea / liveStats.volume).toFixed(1)} m⁻¹`
+                      : 'N/A'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[10px]">Slicer Ready:</span>
+                  <span className="font-semibold text-cyan-300 text-[10px]">FDM / SLA (STL)</span>
+                </div>
+              </div>
+            </CollapsibleSection>
 
-            <div className="grid grid-cols-2 gap-2 text-[11px] pt-1 border-t border-slate-800/60">
-              <div>
-                <span className="text-slate-500 block text-[10px]">Print Material Vol:</span>
-                <span className="font-mono text-slate-200">
-                  {liveStats?.volume != null ? `${(liveStats.volume * 1000000).toFixed(1)} cm³` : 'N/A'}
+            {/* Rigging & Animation */}
+            <CollapsibleSection
+              title="Rigging & Animation"
+              icon={<Play className="w-3.5 h-3.5 text-lime-400" />}
+              defaultOpen={false}
+              badge={
+                <span className="text-[10px] font-mono text-slate-400">
+                  {liveStats?.animationClips && liveStats.animationClips.length > 0
+                    ? `${liveStats.animationClips.length} Clips`
+                    : 'Static'}
                 </span>
-              </div>
-              <div>
-                <span className="text-slate-500 block text-[10px]">Surface Area:</span>
-                <span className="font-mono text-slate-200">
-                  {liveStats?.surfaceArea != null ? `${(liveStats.surfaceArea * 10000).toFixed(1)} cm²` : 'N/A'}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500 block text-[10px]">A/V Ratio:</span>
-                <span className="font-mono text-slate-200">
-                  {liveStats?.surfaceArea && liveStats?.volume && liveStats.volume > 0
-                    ? `${(liveStats.surfaceArea / liveStats.volume).toFixed(1)} m⁻¹`
-                    : 'N/A'}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500 block text-[10px]">Slicer Compatibility:</span>
-                <span className="font-semibold text-cyan-300 text-[10px]">
-                  FDM / SLA Ready (STL)
-                </span>
-              </div>
-            </div>
+              }
+            >
+              {liveStats?.animationClips && liveStats.animationClips.length > 0 ? (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-400">Embedded Skeletal Clips:</span>
+                    <span className="font-mono text-lime-400 font-bold">{liveStats.animationClips.length}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {liveStats.animationClips.map((clip, idx) => (
+                      <span
+                        key={idx}
+                        className="px-2 py-0.5 rounded-md bg-lime-950/40 border border-lime-500/30 text-[10px] text-lime-300 font-mono"
+                      >
+                        ▶ {clip}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="pt-1 text-[10px] text-slate-400 leading-relaxed">
+                  Procedural turntable rotation, hover levitation, and harmonic scale motion available in viewport.
+                </p>
+              )}
+            </CollapsibleSection>
+
+            {/* QEM Optimization Metrics if present */}
+            {(asset.attributes?.optimization_metrics || (asset as any).optimization_metrics) && (() => {
+              const opt = asset.attributes?.optimization_metrics || (asset as any).optimization_metrics;
+              return (
+                <CollapsibleSection
+                  title="Optimization"
+                  icon={<Gauge className="w-3.5 h-3.5 text-cyan-400" />}
+                  defaultOpen={false}
+                  badge={
+                    opt.optimized && opt.reduction_percentage > 0 ? (
+                      <span className="text-[10px] font-semibold text-emerald-400">
+                        -{opt.reduction_percentage.toFixed(1)}%
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-slate-400">QEM</span>
+                    )
+                  }
+                >
+                  <div className="space-y-2 pt-1">
+                    <div className="text-[10px] text-slate-400 flex items-center justify-between">
+                      <span>Algorithm:</span>
+                      <span className="font-mono text-slate-200">{opt.algorithm}</span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[10px] font-mono bg-slate-900/60 p-2 rounded-lg border border-slate-800/80">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Orig Faces:</span>
+                        <span className="text-slate-200 font-bold">{opt.original_face_count?.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Final Faces:</span>
+                        <span className="text-cyan-400 font-bold">{opt.final_face_count?.toLocaleString()}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Reduction:</span>
+                        <span className="text-emerald-400 font-bold">{opt.reduction_percentage?.toFixed(1)}%</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Target Faces:</span>
+                        <span className="text-slate-200">{opt.requested_target_faces ? opt.requested_target_faces.toLocaleString() : 'N/A'}</span>
+                      </div>
+                    </div>
+
+                    {opt.warnings && opt.warnings.length > 0 && (
+                      <div className="text-[10px] text-amber-300/90 bg-amber-950/40 p-1.5 rounded border border-amber-500/20">
+                        {opt.warnings.join(' | ')}
+                      </div>
+                    )}
+                  </div>
+                </CollapsibleSection>
+              );
+            })()}
+
+            {/* UV Information & Validation Specs if present */}
+            {asset.attributes?.validation && (() => {
+              const v = asset.attributes.validation;
+              return (
+                <CollapsibleSection
+                  title="UV Information"
+                  icon={<Sparkles className="w-3.5 h-3.5 text-indigo-400" />}
+                  defaultOpen={false}
+                  badge={
+                    <span className="text-[10px] font-mono text-indigo-300">
+                      {v.uv_chart_count ?? 0} Charts
+                    </span>
+                  }
+                >
+                  <div className="grid grid-cols-2 gap-2 text-[10px] font-mono bg-slate-900/60 p-2 rounded-lg border border-slate-800/80 mt-1">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Watertight:</span>
+                      <span className={v.is_watertight ? 'text-emerald-400 font-bold' : 'text-amber-400'}>
+                        {v.is_watertight ? 'Yes' : 'No'}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">UV Charts:</span>
+                      <span className="text-indigo-400 font-bold">{v.uv_chart_count ?? 'N/A'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Seam Verts:</span>
+                      <span className="text-slate-200 font-bold">{v.seam_vertex_duplications ?? 'N/A'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Surface:</span>
+                      <span className="text-slate-200">{v.surface_area != null ? `${v.surface_area.toFixed(2)} m²` : 'N/A'}</span>
+                    </div>
+                  </div>
+                </CollapsibleSection>
+              );
+            })()}
           </div>
 
           {/* Tags */}
@@ -731,6 +902,7 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
           </div>
         </>
       )}
+      </div>
     </div>
   );
 };
