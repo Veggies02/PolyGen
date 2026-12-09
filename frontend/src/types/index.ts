@@ -166,6 +166,10 @@ export interface ViewerOptions {
   cameraBookmarks?: CameraBookmark[];
   cameraFov?: number;
   triggerView?: { view: string; timestamp: number };
+  triggerTransformAction?: {
+    action: 'ground-snap' | 'center-origin' | 'rotate-90y' | 'scale-half' | 'scale-double' | 'reset';
+    timestamp: number;
+  };
   environment?: EnvironmentOptions;
   showDimensions?: boolean;
   hiddenSubmeshIds?: string[];

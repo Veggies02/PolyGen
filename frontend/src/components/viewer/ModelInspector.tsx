@@ -359,6 +359,77 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
             <div className="text-[10px] text-slate-500 leading-normal">
               Use viewport gizmo handles or hotkeys (<kbd className="text-slate-300">G</kbd> Move, <kbd className="text-slate-300">R</kbd> Rotate, <kbd className="text-slate-300">S</kbd> Scale) to adjust coordinates interactively.
             </div>
+
+            {options && onOptionsChange && (
+              <div className="pt-2 border-t border-slate-800/80 flex flex-col gap-1.5">
+                <span className="text-[10px] uppercase font-bold text-slate-400">
+                  Quick Alignment & Scale Normalize
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() =>
+                      onOptionsChange({
+                        ...options,
+                        triggerTransformAction: { action: 'ground-snap', timestamp: Date.now() },
+                      })
+                    }
+                    className="py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-lime-950/50 border border-slate-800 hover:border-lime-500/40 text-[10px] font-medium text-slate-200 hover:text-lime-300 transition-colors cursor-pointer"
+                    title="Rest model base flush on Y=0 ground plane"
+                  >
+                    Snap to Floor (Y=0)
+                  </button>
+                  <button
+                    onClick={() =>
+                      onOptionsChange({
+                        ...options,
+                        triggerTransformAction: { action: 'center-origin', timestamp: Date.now() },
+                      })
+                    }
+                    className="py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-cyan-950/50 border border-slate-800 hover:border-cyan-500/40 text-[10px] font-medium text-slate-200 hover:text-cyan-300 transition-colors cursor-pointer"
+                    title="Center X/Z bounding box to world origin and ground Y=0"
+                  >
+                    Center Origin
+                  </button>
+                  <button
+                    onClick={() =>
+                      onOptionsChange({
+                        ...options,
+                        triggerTransformAction: { action: 'rotate-90y', timestamp: Date.now() },
+                      })
+                    }
+                    className="py-1.5 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] font-medium text-slate-200 transition-colors cursor-pointer"
+                  >
+                    Rotate +90° Y
+                  </button>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      onClick={() =>
+                        onOptionsChange({
+                          ...options,
+                          triggerTransformAction: { action: 'scale-half', timestamp: Date.now() },
+                        })
+                      }
+                      className="py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] font-mono text-amber-300 transition-colors cursor-pointer"
+                      title="Halve mesh scale (0.5x)"
+                    >
+                      0.5x
+                    </button>
+                    <button
+                      onClick={() =>
+                        onOptionsChange({
+                          ...options,
+                          triggerTransformAction: { action: 'scale-double', timestamp: Date.now() },
+                        })
+                      }
+                      className="py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] font-mono text-amber-300 transition-colors cursor-pointer"
+                      title="Double mesh scale (2.0x)"
+                    >
+                      2.0x
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Camera Viewpoints & Bookmarks Card */}

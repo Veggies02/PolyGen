@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { 
   Wand2, 
   Loader2, 
@@ -6,7 +6,8 @@ import {
   Zap, 
   Layers, 
   Box, 
-  UploadCloud
+  UploadCloud,
+  X
 } from 'lucide-react';
 import { api } from '../../api/client';
 
@@ -31,6 +32,19 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
   const [mode, setMode] = useState<'one-click' | 'refine'>('one-click');
   const [workflow, setWorkflow] = useState<'text-to-3d' | 'multiview' | 'batch'>('text-to-3d');
   const [meshRes, setMeshRes] = useState<'standard' | 'ultra'>('standard');
+  const [refImagePreview, setRefImagePreview] = useState<string | null>(null);
+  const [refImageName, setRefImageName] = useState<string | null>(null);
+  const [isRefDragOver, setIsRefDragOver] = useState(false);
+  const refInputRef = useRef<HTMLInputElement>(null);
+
+  const loadReferenceImage = (file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    if (refImagePreview) {
+      URL.revokeObjectURL(refImagePreview);
+    }
+    setRefImagePreview(URL.createObjectURL(file));
+    setRefImageName(file.name);
+  };
 
   const presets = [
     { label: 'Cyber Recon Drone', text: 'futuristic tactical stealth recon drone with dual thruster wings and sensor array' },
@@ -124,14 +138,80 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
         </button>
       </div>
 
-      {/* 3. TRIPO IMAGE DROPZONE PREVIEW */}
-      <div className="relative border border-dashed border-slate-800 hover:border-slate-700 bg-slate-950/50 rounded-xl p-3 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors group">
-        <UploadCloud className="w-5 h-5 text-slate-500 group-hover:text-slate-300 transition-colors" />
-        <span className="text-xs text-slate-400 group-hover:text-slate-200 font-medium">
-          Drag, Upload or Paste Reference Image
-        </span>
-        <span className="text-[10px] text-slate-600">JPG, PNG, WEBP • Max 15MB</span>
-      </div>
+      {/* 3. INTERACTIVE REFERENCE IMAGE DROPZONE PREVIEW */}
+      <input
+        ref={refInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.[0]) loadReferenceImage(e.target.files[0]);
+        }}
+      />
+      {refImagePreview ? (
+        <div className="relative rounded-xl border border-indigo-500/40 bg-slate-950/70 p-2 flex items-center gap-3">
+          <img
+            src={refImagePreview}
+            alt="Reference Preview"
+            className="w-14 h-14 rounded-lg object-cover border border-slate-800 shrink-0"
+          />
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] uppercase font-bold text-indigo-400 block">
+              Reference Image Loaded
+            </span>
+            <span className="text-xs text-slate-200 truncate block">{refImageName}</span>
+            <span className="text-[10px] text-slate-500">Visual silhouette anchor active</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (refImagePreview) URL.revokeObjectURL(refImagePreview);
+              setRefImagePreview(null);
+              setRefImageName(null);
+            }}
+            className="p-1.5 rounded-lg bg-slate-900 hover:bg-rose-950/60 border border-slate-800 text-slate-400 hover:text-rose-300 transition-colors"
+            title="Remove Reference Image"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : (
+        <div
+          onClick={() => refInputRef.current?.click()}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsRefDragOver(true);
+          }}
+          onDragLeave={() => setIsRefDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsRefDragOver(false);
+            if (e.dataTransfer.files?.[0]) loadReferenceImage(e.dataTransfer.files[0]);
+          }}
+          onPaste={(e) => {
+            const items = e.clipboardData?.items;
+            if (!items) return;
+            for (const item of items) {
+              if (item.type.startsWith('image/')) {
+                const f = item.getAsFile();
+                if (f) loadReferenceImage(f);
+              }
+            }
+          }}
+          tabIndex={0}
+          className={`relative border border-dashed rounded-xl p-3 flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors group ${
+            isRefDragOver
+              ? 'border-indigo-400 bg-indigo-950/30'
+              : 'border-slate-800 hover:border-slate-700 bg-slate-950/50'
+          }`}
+        >
+          <UploadCloud className="w-5 h-5 text-slate-500 group-hover:text-slate-300 transition-colors" />
+          <span className="text-xs text-slate-400 group-hover:text-slate-200 font-medium">
+            Drag, Upload or Paste Reference Image
+          </span>
+          <span className="text-[10px] text-slate-600">JPG, PNG, WEBP • Max 15MB</span>
+        </div>
+      )}
 
       {/* 4. TRIPO LARGE GOLD-ACCENTED PROMPT TEXTAREA */}
       <div className="relative rounded-2xl bg-slate-950 border-2 border-amber-500/50 p-3 shadow-inner shadow-amber-950/10">
@@ -209,14 +289,14 @@ export const PromptBox: React.FC<PromptBoxProps> = ({
         </div>
       </div>
 
-      {/* 5. PROMINENT TRIPO AI GOLDEN GENERATE BUTTON */}
+      {/* 5. PROMINENT GOLDEN GENERATE BUTTON */}
       <button
         onClick={onGenerate}
         disabled={!prompt.trim() || disabled}
         className="w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-400 via-amber-300 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 text-slate-950 font-bold text-sm tracking-wide shadow-xl shadow-amber-500/20 active:scale-[0.99] transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2 mt-1"
       >
         <Zap className="w-4 h-4 fill-slate-950" />
-        <span>Generate ⚡ 35</span>
+        <span>Generate 3D Model</span>
       </button>
     </div>
   );

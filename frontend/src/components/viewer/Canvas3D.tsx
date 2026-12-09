@@ -1177,6 +1177,69 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     }
   }, [options.triggerView, handleSnapCamera, handleFlyToBookmark, options.cameraBookmarks]);
 
+  // Programmatic Mesh Grounding, Centering, Rotation & Scale Normalization Actions
+  useEffect(() => {
+    const req = options.triggerTransformAction;
+    if (!req || !modelGroupRef.current || modelGroupRef.current.children.length === 0) return;
+
+    const grp = modelGroupRef.current;
+    grp.updateMatrixWorld(true);
+    const bbox = new THREE.Box3().setFromObject(grp);
+
+    if (req.action === 'ground-snap' && !bbox.isEmpty()) {
+      grp.position.y -= bbox.min.y;
+      baseModelPosYRef.current = grp.position.y;
+    } else if (req.action === 'center-origin' && !bbox.isEmpty()) {
+      const center = bbox.getCenter(new THREE.Vector3());
+      grp.position.x -= center.x;
+      grp.position.z -= center.z;
+      grp.position.y -= bbox.min.y;
+      baseModelPosYRef.current = grp.position.y;
+    } else if (req.action === 'rotate-90y') {
+      grp.rotation.y += Math.PI / 2;
+    } else if (req.action === 'scale-half') {
+      grp.scale.multiplyScalar(0.5);
+      baseModelScaleRef.current.copy(grp.scale);
+    } else if (req.action === 'scale-double') {
+      grp.scale.multiplyScalar(2);
+      baseModelScaleRef.current.copy(grp.scale);
+    } else if (req.action === 'reset') {
+      grp.position.set(0, 0, 0);
+      grp.rotation.set(0, 0, 0);
+      grp.scale.set(1, 1, 1);
+      baseModelPosYRef.current = 0;
+      baseModelScaleRef.current.set(1, 1, 1);
+    }
+
+    grp.updateMatrixWorld(true);
+    if (boxHelperRef.current) {
+      boxHelperRef.current.update();
+    }
+    if (groundShadowMeshRef.current && groundShadowMeshRef.current.visible) {
+      const nextBox = new THREE.Box3().setFromObject(grp);
+      if (!nextBox.isEmpty()) {
+        const nextCenter = nextBox.getCenter(new THREE.Vector3());
+        const nextSize = nextBox.getSize(new THREE.Vector3());
+        const footprint = Math.max(nextSize.x, nextSize.z) * 1.8;
+        groundShadowMeshRef.current.scale.set(footprint, footprint, 1);
+        groundShadowMeshRef.current.position.set(nextCenter.x, nextBox.min.y - 0.005, nextCenter.z);
+      }
+    }
+
+    const p = grp.position;
+    const r = grp.rotation;
+    const s = grp.scale;
+    onTransformChangeRef.current?.({
+      position: [Number(p.x.toFixed(2)), Number(p.y.toFixed(2)), Number(p.z.toFixed(2))],
+      rotation: [
+        Number(THREE.MathUtils.radToDeg(r.x).toFixed(1)),
+        Number(THREE.MathUtils.radToDeg(r.y).toFixed(1)),
+        Number(THREE.MathUtils.radToDeg(r.z).toFixed(1)),
+      ],
+      scale: [Number(s.x.toFixed(2)), Number(s.y.toFixed(2)), Number(s.z.toFixed(2))],
+    });
+  }, [options.triggerTransformAction]);
+
   // Add 3D Primitive Shape into Scene (Cube, Sphere, Cylinder, Torus)
   const handleAddPrimitive = (type: 'cube' | 'sphere' | 'cylinder' | 'torus') => {
     if (!primitivesGroupRef.current) return;

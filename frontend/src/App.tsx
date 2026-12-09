@@ -412,8 +412,10 @@ export const App: React.FC = () => {
                         rotation: [0, 0, 0],
                         scale: [1, 1, 1],
                       });
-                      const resetBtn = document.querySelector('button[title*="Reset Position"]') as HTMLButtonElement;
-                      if (resetBtn) resetBtn.click();
+                      setViewerOptions((prev) => ({
+                        ...prev,
+                        triggerTransformAction: { action: 'reset', timestamp: Date.now() },
+                      }));
                     }}
                     onCaptureSnapshot={() => setIsRenderStudioOpen(true)}
                   />
