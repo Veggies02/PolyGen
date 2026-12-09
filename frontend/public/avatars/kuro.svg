@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bgKuro" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#0e7490"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </radialGradient>
+    <linearGradient id="hairKuro" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="45%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+    <linearGradient id="visorKuro" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="50%" stop-color="#f97316"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#bgKuro)"/>
+  <!-- Cyber Bomber Collar -->
+  <path d="M26 128 L38 92 L64 104 L90 92 L102 128 Z" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>
+  <path d="M40 94 L56 120 L72 120 L88 94" fill="#1e293b"/>
+  <rect x="57" y="83" width="14" height="17" rx="5" fill="#eab69e"/>
+  <!-- Face -->
+  <path d="M36 52 C36 30 92 30 92 52 C92 73 78 89 64 91 C50 89 36 73 36 52 Z" fill="#f8d2be"/>
+  <!-- Ears -->
+  <ellipse cx="34" cy="60" rx="4" ry="7" fill="#eab69e"/>
+  <ellipse cx="94" cy="60" rx="4" ry="7" fill="#eab69e"/>
+  <!-- Futuristic Amber Visor Glasses -->
+  <path d="M37 52 L91 52 L88 66 Q76 70 66 64 L62 64 Q52 70 40 66 Z" fill="url(#visorKuro)" stroke="#0f172a" stroke-width="2.5"/>
+  <!-- Visor Glint -->
+  <path d="M42 54 L52 54 L46 64 L41 64 Z" fill="#fef3c7" opacity="0.65"/>
+  <path d="M72 54 L81 54 L76 64 L68 64 Z" fill="#fef3c7" opacity="0.45"/>
+  <!-- Confident Anime Smirk -->
+  <path d="M62 71 L64 73" stroke="#d4957a" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M55 78 Q66 82 74 75" fill="none" stroke="#7c2d12" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Spiky Anime Hair -->
+  <path d="M26 52 L34 38 L24 31 L42 25 L41 12 L58 21 L69 9 L78 23 L95 16 L89 30 L105 33 L94 45 L97 56 C90 42 82 38 74 47 C68 35 60 36 53 46 C46 37 37 40 31 53 Z" fill="url(#hairKuro)"/>
+</svg>

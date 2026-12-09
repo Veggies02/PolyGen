@@ -43,12 +43,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <div className="flex items-center gap-2.5">
             <img
-              src="https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=80&q=80"
-              alt="Julia Johnson"
+              src="/avatars/hana.svg"
+              alt="Hana Kitsune"
               className="w-8 h-8 rounded-full object-cover border border-indigo-400/50"
             />
             <div className="flex flex-col">
-              <span className="text-xs font-semibold text-white">Julia Johnson</span>
+              <span className="text-xs font-semibold text-white">Hana Kitsune</span>
               <span className="text-[10px] text-slate-400">Creative Lead</span>
             </div>
           </div>

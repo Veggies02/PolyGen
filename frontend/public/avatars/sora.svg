@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bgSora" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#6d28d9"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </radialGradient>
+    <linearGradient id="hairSora" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a78bfa"/>
+      <stop offset="55%" stop-color="#6366f1"/>
+      <stop offset="100%" stop-color="#312e81"/>
+    </linearGradient>
+    <linearGradient id="skinSora" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffe4d6"/>
+      <stop offset="100%" stop-color="#f7c8b4"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#bgSora)"/>
+  <!-- Back Hair / Twin-tails -->
+  <path d="M18 55 Q8 88 22 122 L38 110 Q32 82 36 58 Z" fill="#312e81"/>
+  <path d="M110 55 Q120 88 106 122 L90 110 Q96 82 92 58 Z" fill="#312e81"/>
+  <!-- Neck & Hoodie Shoulders -->
+  <path d="M32 128 C34 102 48 96 64 96 C80 96 94 102 96 128 Z" fill="#1e293b"/>
+  <path d="M48 96 L64 114 L80 96" fill="none" stroke="#22d3ee" stroke-width="3" stroke-linecap="round"/>
+  <rect x="57" y="84" width="14" height="18" rx="6" fill="#eec0ab"/>
+  <!-- Anime Head Contour -->
+  <path d="M35 54 C35 30 93 30 93 54 C93 74 80 90 64 92 C48 90 35 74 35 54 Z" fill="url(#skinSora)"/>
+  <!-- Blush -->
+  <ellipse cx="45" cy="70" rx="5.5" ry="2.6" fill="#fb7185" opacity="0.45"/>
+  <ellipse cx="83" cy="70" rx="5.5" ry="2.6" fill="#fb7185" opacity="0.45"/>
+  <!-- Large Anime Eyes -->
+  <ellipse cx="50" cy="61" rx="6.5" ry="7.8" fill="#1e1b4b"/>
+  <ellipse cx="78" cy="61" rx="6.5" ry="7.8" fill="#1e1b4b"/>
+  <ellipse cx="50" cy="62" rx="4.8" ry="5.8" fill="#8b5cf6"/>
+  <ellipse cx="78" cy="62" rx="4.8" ry="5.8" fill="#8b5cf6"/>
+  <circle cx="50" cy="61" r="2.6" fill="#0f172a"/>
+  <circle cx="78" cy="61" r="2.6" fill="#0f172a"/>
+  <!-- Eye Catchlights -->
+  <circle cx="48" cy="57.5" r="2.2" fill="#ffffff"/>
+  <circle cx="76" cy="57.5" r="2.2" fill="#ffffff"/>
+  <circle cx="52.5" cy="64" r="1.1" fill="#a5f3fc"/>
+  <circle cx="80.5" cy="64" r="1.1" fill="#a5f3fc"/>
+  <!-- Lashes / Brows -->
+  <path d="M42 54 Q50 50 57 54" fill="none" stroke="#1e1b4b" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M71 54 Q78 50 86 54" fill="none" stroke="#1e1b4b" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M44 48 Q50 45 55 48" fill="none" stroke="#4c1d95" stroke-width="1.6" stroke-linecap="round"/>
+  <path d="M73 48 Q78 45 84 48" fill="none" stroke="#4c1d95" stroke-width="1.6" stroke-linecap="round"/>
+  <!-- Nose & Happy Smile -->
+  <path d="M63.5 68 L64.5 70" stroke="#d99b84" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M58 76 Q64 81 70 76" fill="none" stroke="#9f1239" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Front Hair & Bangs -->
+  <path d="M31 58 C27 32 46 16 64 16 C82 16 101 32 97 58 C93 43 86 38 80 49 C74 37 67 36 63 50 C58 37 51 39 45 50 C40 40 35 45 31 58 Z" fill="url(#hairSora)"/>
+  <!-- Headphones Band & Neon Earcups -->
+  <path d="M27 56 C26 24 44 10 64 10 C84 10 102 24 101 56" fill="none" stroke="#0f172a" stroke-width="6" stroke-linecap="round"/>
+  <path d="M27 56 C26 24 44 10 64 10 C84 10 102 24 101 56" fill="none" stroke="#22d3ee" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+  <rect x="21" y="48" width="11" height="22" rx="5" fill="#0f172a" stroke="#22d3ee" stroke-width="2"/>
+  <rect x="96" y="48" width="11" height="22" rx="5" fill="#0f172a" stroke="#22d3ee" stroke-width="2"/>
+</svg>

@@ -164,6 +164,7 @@ export interface ViewerOptions {
   studioBackdrop?: StudioBackdrop;
   lightingRig?: LightingRigOptions;
   cameraBookmarks?: CameraBookmark[];
+  cameraFov?: number;
   triggerView?: { view: string; timestamp: number };
   environment?: EnvironmentOptions;
   showDimensions?: boolean;

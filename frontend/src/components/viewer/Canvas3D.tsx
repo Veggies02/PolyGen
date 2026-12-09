@@ -1262,6 +1262,17 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     controlsRef.current.update();
   }, [options.cameraProjection]);
 
+  // Optical Camera Lens / Perspective FOV Synchronizer
+  useEffect(() => {
+    const cam = perspCameraRef.current;
+    if (!cam) return;
+    const nextFov = Math.max(15, Math.min(95, options.cameraFov ?? 45));
+    if (cam.fov !== nextFov) {
+      cam.fov = nextFov;
+      cam.updateProjectionMatrix();
+    }
+  }, [options.cameraFov]);
+
   // CAD Cross-Section Clipping Effect
   useEffect(() => {
     const clip = options.clipping;
@@ -3834,6 +3845,57 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
                     )}
                   </div>
                 ))}
+              </div>
+
+              {/* Optical Lens & Perspective FOV Slider */}
+              <div className="pt-2 border-t border-slate-800/80 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-semibold text-slate-300">Optical Lens FOV</span>
+                  <span className="font-mono text-cyan-300 font-bold">
+                    {options.cameraFov ?? 45}° ({Math.round(12 / Math.tan(((options.cameraFov ?? 45) * Math.PI) / 360))}mm)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={95}
+                  step={1}
+                  value={options.cameraFov ?? 45}
+                  onChange={(e) =>
+                    onOptionsChange?.({
+                      ...options,
+                      cameraProjection: 'perspective',
+                      cameraFov: Number(e.target.value),
+                    })
+                  }
+                  className="w-full accent-cyan-400 cursor-pointer h-1 bg-slate-800 rounded-lg"
+                />
+                <div className="grid grid-cols-4 gap-1">
+                  {[
+                    { label: 'Wide', fov: 72 },
+                    { label: 'Std', fov: 45 },
+                    { label: '50mm', fov: 32 },
+                    { label: 'Tele', fov: 20 },
+                  ].map((lens) => (
+                    <button
+                      key={lens.label}
+                      onClick={() =>
+                        onOptionsChange?.({
+                          ...options,
+                          cameraProjection: 'perspective',
+                          cameraFov: lens.fov,
+                        })
+                      }
+                      className={`py-0.5 rounded border text-[9px] font-mono transition-colors ${
+                        (options.cameraFov ?? 45) === lens.fov
+                          ? 'bg-cyan-500/20 border-cyan-500/60 text-cyan-300 font-bold'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {lens.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           )}

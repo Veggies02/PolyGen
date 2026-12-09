@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="bgHana" cx="50%" cy="35%" r="70%">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </radialGradient>
+    <linearGradient id="hairHana" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="70%" stop-color="#cbd5e1"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#bgHana)"/>
+  <!-- Back Bob Hair -->
+  <path d="M26 52 C24 85 32 104 44 108 L84 108 C96 104 104 85 102 52 Z" fill="#64748b"/>
+  <!-- High-Tech Studio Jacket -->
+  <path d="M30 128 C33 102 47 95 64 95 C81 95 95 102 98 128 Z" fill="#1e293b"/>
+  <path d="M48 95 L64 115 L80 95" fill="none" stroke="#38bdf8" stroke-width="2.5"/>
+  <rect x="57" y="84" width="14" height="16" rx="6" fill="#f3c5b2"/>
+  <!-- Face -->
+  <path d="M36 53 C36 31 92 31 92 53 C92 73 79 89 64 91 C49 89 36 73 36 53 Z" fill="#ffe4d6"/>
+  <!-- Blush -->
+  <ellipse cx="45" cy="70" rx="5" ry="2.2" fill="#fb7185" opacity="0.4"/>
+  <ellipse cx="83" cy="70" rx="5" ry="2.2" fill="#fb7185" opacity="0.4"/>
+  <!-- Cyan Anime Eyes -->
+  <ellipse cx="50" cy="61" rx="6" ry="7.4" fill="#0f172a"/>
+  <ellipse cx="78" cy="61" rx="6" ry="7.4" fill="#0f172a"/>
+  <ellipse cx="50" cy="62" rx="4.5" ry="5.5" fill="#06b6d4"/>
+  <ellipse cx="78" cy="62" rx="4.5" ry="5.5" fill="#06b6d4"/>
+  <circle cx="50" cy="61" r="2.4" fill="#020617"/>
+  <circle cx="78" cy="61" r="2.4" fill="#020617"/>
+  <circle cx="48" cy="58" r="2" fill="#ffffff"/>
+  <circle cx="76" cy="58" r="2" fill="#ffffff"/>
+  <path d="M43 54 Q50 50 57 54" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M71 54 Q78 50 85 54" fill="none" stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
+  <!-- Smile -->
+  <path d="M59 76 Q64 80 69 76" fill="none" stroke="#be123c" stroke-width="2" stroke-linecap="round"/>
+  <!-- Silver-Cyan Bob Hair + Cyber Clip -->
+  <path d="M29 58 C27 30 46 16 64 16 C82 16 101 30 99 58 C95 43 88 38 82 48 C76 35 67 35 63 49 C57 35 49 38 44 49 C39 40 34 45 29 58 Z" fill="url(#hairHana)"/>
+  <rect x="82" y="34" width="12" height="4" rx="2" transform="rotate(-18 82 34)" fill="#22d3ee"/>
+  <!-- Sleek Headset Mic -->
+  <path d="M92 66 Q88 79 71 78" fill="none" stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="70" cy="78" r="2.3" fill="#22d3ee"/>
+</svg>
