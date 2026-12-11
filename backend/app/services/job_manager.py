@@ -21,8 +21,9 @@ class JobManager:
     def get_provider(self, provider_id: str) -> Base3DProvider:
         p = self.providers.get(provider_id.lower())
         if not p:
-            # Fallback to demo
-            return self.providers["demo"]
+            raise ValueError(
+                f"Unknown 3D provider '{provider_id}'. Available providers: {', '.join(sorted(self.providers.keys()))}"
+            )
         return p
 
     def list_providers(self):

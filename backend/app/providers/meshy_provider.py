@@ -1,7 +1,7 @@
 import httpx
 import asyncio
 from typing import Callable, Awaitable, Optional, Dict, Any
-from .base import Base3DProvider
+from .base import Base3DProvider, extract_glb_telemetry
 from ..models.schemas import GenerationRequest, ProviderInfo
 from ..config import settings
 
@@ -78,16 +78,27 @@ class MeshyProvider(Base3DProvider):
                 if status == "SUCCEEDED":
                     model_urls = data.get("model_urls", {})
                     glb_url = model_urls.get("glb")
+                    if not glb_url:
+                        raise RuntimeError("Meshy succeeded but returned no GLB URL.")
                     glb_res = await client.get(glb_url)
+                    glb_res.raise_for_status()
+                    glb_bytes = glb_res.content
+                    telemetry = extract_glb_telemetry(glb_bytes)
                     return {
                         "title": request.prompt[:30].strip(),
-                        "glb_bytes": glb_res.content,
-                        "obj_str": "",
-                        "stl_bytes": b"",
-                        "poly_count": 30000,
-                        "vertex_count": 16000,
-                        "tags": [request.style, "meshy"],
-                        "attributes": {"task_id": task_id, "engine": "Meshy.ai"}
+                        "glb_bytes": glb_bytes,
+                        "obj_str": telemetry["obj_str"],
+                        "stl_bytes": telemetry["stl_bytes"],
+                        "poly_count": telemetry["poly_count"],
+                        "vertex_count": telemetry["vertex_count"],
+                        "tags": [request.style, "meshy", "neural"],
+                        "attributes": {
+                            "task_id": task_id,
+                            "engine": "Meshy.ai",
+                            "generation_method": "cloud_neural_3d",
+                            "is_neural": True,
+                            "is_procedural": False,
+                        }
                     }
                 elif status in ["FAILED", "EXPIRED"]:
                     raise RuntimeError(f"Meshy generation failed: {data.get('task_error')}")

@@ -1,7 +1,7 @@
 import httpx
 import asyncio
 from typing import Callable, Awaitable, Optional, Dict, Any
-from .base import Base3DProvider
+from .base import Base3DProvider, extract_glb_telemetry
 from ..models.schemas import GenerationRequest, ProviderInfo
 from ..config import settings
 
@@ -78,17 +78,27 @@ class Tripo3DProvider(Base3DProvider):
 
                 if status == "success":
                     model_url = task_data.get("output", {}).get("model")
+                    if not model_url:
+                        raise RuntimeError("Tripo3D succeeded but returned no model URL.")
                     glb_res = await client.get(model_url)
+                    glb_res.raise_for_status()
                     glb_bytes = glb_res.content
+                    telemetry = extract_glb_telemetry(glb_bytes)
                     return {
                         "title": request.prompt[:30].strip(),
                         "glb_bytes": glb_bytes,
-                        "obj_str": "",
-                        "stl_bytes": b"",
-                        "poly_count": 25000,
-                        "vertex_count": 14000,
-                        "tags": [request.style, "tripo3d"],
-                        "attributes": {"task_id": task_id, "engine": "Tripo3D Cloud"}
+                        "obj_str": telemetry["obj_str"],
+                        "stl_bytes": telemetry["stl_bytes"],
+                        "poly_count": telemetry["poly_count"],
+                        "vertex_count": telemetry["vertex_count"],
+                        "tags": [request.style, "tripo3d", "neural"],
+                        "attributes": {
+                            "task_id": task_id,
+                            "engine": "Tripo3D Cloud",
+                            "generation_method": "cloud_neural_3d",
+                            "is_neural": True,
+                            "is_procedural": False,
+                        }
                     }
                 elif status in ["failed", "cancelled"]:
                     raise RuntimeError(f"Tripo3D generation failed: {task_data.get('error')}")
