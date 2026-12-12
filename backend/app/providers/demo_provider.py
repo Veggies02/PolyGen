@@ -1,9 +1,14 @@
 import asyncio
+import time
 from typing import Callable, Awaitable, Optional, Dict, Any
 from .base import Base3DProvider
 from ..models.schemas import GenerationRequest, ProviderInfo
-from ..services.mesh_generator import ProceduralMeshFactory
-from mesh_processing.pipeline import MeshProcessingPipeline, PipelineConfig
+from generation_engine import (
+    PromptInterpreter,
+    GeometryPlanner,
+    AssemblyEngine,
+    PipelineAdapter,
+)
 
 class DemoProvider(Base3DProvider):
     @property
@@ -16,18 +21,18 @@ class DemoProvider(Base3DProvider):
     def get_info(self) -> ProviderInfo:
         return ProviderInfo(
             id="demo",
-            name="PolyGen Procedural Core (Demo Mode)",
-            description="Built-in procedural 3D synthesis engine. Generates valid GLB, OBJ, and STL models locally with zero external API dependencies.",
+            name="PolyGen Procedural Core (GEM-01 Component Engine)",
+            description="Built-in deterministic component-based procedural 3D synthesis engine. Interprets supported prompts into structured multi-part assemblies and compiles GLB, OBJ, and STL locally.",
             is_configured=True,
             is_demo=True,
             supported_formats=["glb", "obj", "stl"],
             capabilities=[
-                "Local procedural generation",
+                "Structured prompt interpretation",
+                "Component-based procedural assembly",
                 "Compliant glTF 2.0 binary output",
-                "Interactive topology & normals",
                 "Automatic UV unwrapping & PBR texturing"
             ],
-            speed_estimate="~3-5 seconds"
+            speed_estimate="~1-3 seconds"
         )
 
     async def generate(
@@ -36,75 +41,114 @@ class DemoProvider(Base3DProvider):
         job_id: str,
         progress_callback: Optional[Callable[[int, str], Awaitable[None]]] = None
     ) -> Dict[str, Any]:
-        # 1. Synthesize procedural geometry
-        if progress_callback:
-            await progress_callback(20, "Synthesizing spatial geometry & primitives...")
-        await asyncio.sleep(0.3)
+        total_t0 = time.perf_counter()
 
-        raw_mesh = ProceduralMeshFactory.generate_by_prompt(
+        # 1. Structured Prompt Interpretation
+        if progress_callback:
+            await progress_callback(15, "Interpreting prompt into structured 3D specification...")
+
+        t_interp0 = time.perf_counter()
+        spec = PromptInterpreter.interpret(
             prompt=request.prompt,
             style=request.style,
-            seed=request.seed
+            poly_budget=request.poly_budget,
+            symmetry=request.symmetry,
+            raise_on_unsupported=True,
         )
+        interp_s = round(time.perf_counter() - t_interp0, 4)
+
+        # 2. Geometry Planning
+        if progress_callback:
+            await progress_callback(30, f"Planning multi-component assembly for '{spec.object_name}'...")
+
+        t_plan0 = time.perf_counter()
+        spec = GeometryPlanner.plan(spec)
+        plan_s = round(time.perf_counter() - t_plan0, 4)
+
+        # 3. Component-Based Mesh Construction & Pre-Pipeline Validation
+        if progress_callback:
+            await progress_callback(45, f"Constructing {len(spec.components)} procedural components...")
+
+        assembly = AssemblyEngine.assemble(spec)
+        if not assembly.success:
+            errs = "; ".join(assembly.validation.errors) or "Assembly validation failed"
+            raise RuntimeError(f"Procedural assembly validation failed: {errs}")
 
         # Title heuristic
         words = [w for w in request.prompt.split() if len(w) > 3][:3]
-        title = " ".join(words).title() if words else "Generated Asset"
+        title = " ".join(words).title() if words else spec.object_name.replace("_", " ").title()
         full_title = f"{title} ({request.style.capitalize()})"
 
+        # 4. Existing Processing Pipeline Integration (Validation, QEM, UV, PBR, Export)
         if progress_callback:
-            await progress_callback(40, "Validating geometry and topology...")
-        await asyncio.sleep(0.2)
+            await progress_callback(65, "Running UV unwrapping, PBR materials & glTF 2.0 export...")
 
-        # 2. Configure Unified Mesh Processing Pipeline
-        is_metallic_style = request.style.lower() in ["scifi", "cyberpunk"]
-        pipeline_config = PipelineConfig(
-            apply_texture=True,
-            generate_procedural_texture=True,
-            texture_prompt=request.prompt,
-            texture_style=request.style,
-            use_calibration_texture=False,
-            texture_resolution=512,
-            uv_padding=2,
-            metallic_factor=0.4 if is_metallic_style else 0.1,
-            roughness_factor=0.35 if is_metallic_style else 0.7,
-            material_name=f"{title.replace(' ', '_')}_PBR_Material"
-        )
-
-        if progress_callback:
-            await progress_callback(60, "Computing automatic UV atlas & PBR texture mapping...")
-
-        # 3. Execute Full Pipeline: Validation -> UV Unwrapping -> Texture Mapping -> GLB Export
-        pipe_res = MeshProcessingPipeline.process_mesh(
-            mesh_source=raw_mesh,
-            config=pipeline_config,
+        adapted = PipelineAdapter.process(
+            spec=spec,
+            assembly=assembly,
             title=full_title,
+            seed=request.seed,
         )
-
-        if not pipe_res.success:
-            err_msg = "; ".join(pipe_res.errors) if pipe_res.errors else "Unknown pipeline error"
-            raise RuntimeError(f"Mesh processing pipeline failed: {err_msg}")
+        pipe_res = adapted["pipeline_result"]
+        total_s = round(time.perf_counter() - total_t0, 4)
 
         if progress_callback:
-            await progress_callback(85, "Assembling PBR material channels & glTF binary buffer...")
-            await asyncio.sleep(0.1)
+            await progress_callback(90, "Finalizing multi-format asset package...")
+            await asyncio.sleep(0.05)
 
         merged_attributes = {
             "symmetry": request.symmetry,
             "poly_budget": request.poly_budget,
+            "complexity": spec.complexity,
             "seed": request.seed,
-            "engine": "PolyGen Procedural Core + Unified Mesh Pipeline",
+            "engine": "PolyGen GEM-03 Procedural Component Engine",
+            "generation_method": "procedural_component_assembly",
+            "is_procedural": True,
+            "is_neural": False,
             "is_demo": True,
+            "object_name": spec.object_name,
+            "object_category": spec.category,
+            "orientation": spec.orientation,
+            "shape_descriptors": spec.shape_descriptors,
+            "interpreted_features": spec.interpreted_features,
+            "dimension_constraints": spec.dimensions.model_dump(),
+            "primary_material": spec.primary_material.model_dump(),
+            "component_count": len(spec.components),
+            "component_names": [c.name for c in spec.components],
+            "relationship_count": len(spec.relationships),
+            "interpretation_method": spec.interpretation_method,
+            "interpretation_confidence": spec.confidence,
+            "assembly_bounds_extents": assembly.validation.extents,
+            "collision_validation": assembly.collision_report.model_dump() if assembly.collision_report else None,
+            "geometry_quality_report": assembly.quality_report.model_dump() if assembly.quality_report else None,
+            "timings": {
+                "prompt_interpretation_seconds": interp_s,
+                "geometry_planning_seconds": plan_s,
+                "geometry_construction_seconds": assembly.construction_time_seconds,
+                "assembly_seconds": assembly.assembly_time_seconds,
+                "collision_validation_seconds": assembly.collision_report.validation_time_seconds if assembly.collision_report else 0.0,
+                "quality_analysis_seconds": assembly.quality_report.evaluation_time_seconds if assembly.quality_report else 0.0,
+                "pre_validation_seconds": assembly.validation_time_seconds,
+                **adapted["stage_timings"],
+                "total_generation_seconds": total_s,
+            },
             **pipe_res.attributes
         }
 
         return {
             "title": full_title,
-            "glb_bytes": pipe_res.glb_bytes,
-            "obj_str": pipe_res.obj_str,
-            "stl_bytes": pipe_res.stl_bytes,
-            "poly_count": pipe_res.poly_count,
-            "vertex_count": pipe_res.vertex_count,
-            "tags": [request.style, "procedural", "uv-mapped", "textured", f"budget-{request.poly_budget}"],
+            "glb_bytes": adapted["glb_bytes"],
+            "obj_str": adapted["obj_str"],
+            "stl_bytes": adapted["stl_bytes"],
+            "poly_count": adapted["poly_count"],
+            "vertex_count": adapted["vertex_count"],
+            "tags": [
+                request.style,
+                "procedural",
+                "component-assembly",
+                spec.category,
+                spec.object_name,
+                f"budget-{request.poly_budget}",
+            ],
             "attributes": merged_attributes
         }
