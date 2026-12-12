@@ -1,7 +1,8 @@
 """Text-to-3D provider that calls a remote Shap-E GPU server (e.g. a Colab notebook).
 
-Week 1 deliverable: text prompt -> raw OBJ mesh. The GPU work happens remotely;
-this class only needs httpx and trimesh, so it runs on any machine.
+The raw OBJ from Shap-E is passed through the shared MeshProcessingPipeline
+(validation, UV unwrapping, GLB/OBJ/STL export). If the pipeline fails, the provider
+falls back to a plain trimesh export so a generation is never lost.
 """
 import asyncio
 import io
@@ -16,8 +17,8 @@ from ..models.schemas import GenerationRequest, ProviderInfo
 _STEPS_BY_BUDGET = {"low": 32, "medium": 64, "high": 96}
 
 
-def _convert_obj(obj_str: str) -> Dict[str, Any]:
-    """Load the raw OBJ with trimesh and export GLB/STL for the asset store."""
+def _basic_convert(obj_str: str) -> Dict[str, Any]:
+    """Fallback: load the raw OBJ with trimesh and export GLB/STL."""
     import trimesh
 
     mesh = trimesh.load(
@@ -26,8 +27,6 @@ def _convert_obj(obj_str: str) -> Dict[str, Any]:
     )
     if len(mesh.faces) == 0:
         raise RuntimeError("Shap-E returned an empty mesh; try a more concrete prompt.")
-    # NOTE: no axis rotation here. Shap-E orientation varies per prompt
-    # (chair came out Z-up, sword Y-up), so orientation is handled separately.
     return {
         "glb_bytes": mesh.export(file_type="glb"),
         "stl_bytes": mesh.export(file_type="stl"),
@@ -35,6 +34,47 @@ def _convert_obj(obj_str: str) -> Dict[str, Any]:
         "vertex_count": int(len(mesh.vertices)),
         "bounds": mesh.bounds.tolist(),
     }
+
+
+def _process_mesh(obj_str: str, title: str) -> Dict[str, Any]:
+    """Run the raw OBJ through the shared pipeline; fall back to plain trimesh."""
+    reason = ""
+    try:
+        from mesh_processing.pipeline import MeshProcessingPipeline, PipelineConfig
+
+        cfg = PipelineConfig(
+            apply_texture=False,
+            use_calibration_texture=False,
+            generate_procedural_texture=False,
+            material_name="Shape_Material",
+        )
+        res = MeshProcessingPipeline.process_mesh(
+            mesh_source=obj_str.encode("utf-8"),
+            config=cfg,
+            title=title,
+            file_type="obj",
+        )
+        if res.success and res.glb_bytes:
+            return {
+                "glb_bytes": res.glb_bytes,
+                "obj_str": res.obj_str or obj_str,
+                "stl_bytes": res.stl_bytes,
+                "poly_count": res.poly_count,
+                "vertex_count": res.vertex_count,
+                "pipeline_used": True,
+                "pipeline_warnings": list(res.warnings),
+            }
+        reason = "; ".join(res.errors) or "pipeline returned no GLB"
+    except Exception as e:  # keep the generation even if post-processing breaks
+        reason = str(e)
+
+    out = _basic_convert(obj_str)
+    out.update({
+        "obj_str": obj_str,
+        "pipeline_used": False,
+        "pipeline_warnings": [f"Pipeline fallback: {reason}"],
+    })
+    return out
 
 
 class ShapEProvider(Base3DProvider):
@@ -105,18 +145,18 @@ class ShapEProvider(Base3DProvider):
         res.raise_for_status()
         data = res.json()
 
-        await progress(90, "Converting raw mesh to GLB/STL...")
-        obj_str = data["obj"]
-        converted = await asyncio.to_thread(_convert_obj, obj_str)
-
         words = [w for w in request.prompt.split() if len(w) > 3][:3]
         title = " ".join(words).title() if words else "Generated Asset"
+        full_title = f"{title} (Shap-E)"
+
+        await progress(90, "Processing mesh (validation, UV unwrap, export)...")
+        converted = await asyncio.to_thread(_process_mesh, data["obj"], full_title)
         await progress(100, "Asset compilation complete!")
 
         return {
-            "title": f"{title} (Shap-E)",
+            "title": full_title,
             "glb_bytes": converted.pop("glb_bytes"),
-            "obj_str": obj_str,
+            "obj_str": converted.pop("obj_str"),
             "stl_bytes": converted.pop("stl_bytes"),
             "poly_count": converted.pop("poly_count"),
             "vertex_count": converted.pop("vertex_count"),
