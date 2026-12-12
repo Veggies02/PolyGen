@@ -30,3 +30,27 @@ def test_shape_mesh_goes_through_pipeline():
     assert out["stl_bytes"]
     assert out["poly_count"] == 12
     assert out["vertex_count"] >= 8
+
+import pytest
+from app.providers.shape_provider import _check_geometry
+
+
+def test_check_geometry_rejects_empty_mesh():
+    with pytest.raises(RuntimeError):
+        _check_geometry("v 0 0 0\nv 1 0 0\nv 0 1 0\n")
+
+
+def test_check_geometry_rejects_flat_mesh():
+    with pytest.raises(RuntimeError):
+        _check_geometry("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+
+
+def test_check_geometry_warns_on_open_mesh():
+    # Tetrahedron missing one face: 3D, but not watertight
+    obj = (
+        "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n"
+        "f 1 3 2\nf 1 2 4\nf 1 4 3\n"
+    )
+    res = _check_geometry(obj)
+    assert res["watertight"] is False
+    assert any("watertight" in w for w in res["geometry_warnings"])

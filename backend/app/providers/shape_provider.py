@@ -76,6 +76,30 @@ def _process_mesh(obj_str: str, title: str) -> Dict[str, Any]:
     })
     return out
 
+def _check_geometry(obj_str: str) -> Dict[str, Any]:
+    """Reject unusable Shap-E meshes and report quality warnings."""
+    import trimesh
+    mesh = trimesh.load(io.BytesIO(obj_str.encode("utf-8")), file_type="obj",
+                        force="mesh", process=False)
+    if len(mesh.faces) == 0:
+        raise RuntimeError("Shap-E returned an empty mesh; try a more concrete prompt.")
+    if (mesh.extents <= 1e-6).any():
+        raise RuntimeError("Shap-E returned a flat mesh; try a more concrete prompt.")
+    warnings = []
+    degenerate = int((~mesh.nondegenerate_faces()).sum())
+    if degenerate:
+        warnings.append(f"{degenerate} degenerate faces in raw mesh")
+    watertight = bool(mesh.is_watertight)
+    if not watertight:
+        warnings.append("Raw mesh is not watertight")
+    return {"geometry_warnings": warnings, "watertight": watertight}
+
+def _process_mesh_checked(obj_str: str, title: str) -> Dict[str, Any]:
+    geo = _check_geometry(obj_str)
+    out = _process_mesh(obj_str, title)
+    out["pipeline_warnings"] = list(out.get("pipeline_warnings", [])) + geo["geometry_warnings"]
+    out["watertight"] = geo["watertight"]
+    return out
 
 class ShapEProvider(Base3DProvider):
     @property
@@ -150,7 +174,7 @@ class ShapEProvider(Base3DProvider):
         full_title = f"{title} (Shap-E)"
 
         await progress(90, "Processing mesh (validation, UV unwrap, export)...")
-        converted = await asyncio.to_thread(_process_mesh, data["obj"], full_title)
+        converted = await asyncio.to_thread(_process_mesh_checked, data["obj"], full_title)
         await progress(100, "Asset compilation complete!")
 
         return {
