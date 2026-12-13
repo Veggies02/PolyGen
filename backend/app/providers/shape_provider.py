@@ -35,13 +35,35 @@ def _basic_convert(obj_str: str) -> Dict[str, Any]:
         "bounds": mesh.bounds.tolist(),
     }
 
+def _restore_vertex_colors(obj_str: str, glb_bytes: bytes):
+    """Copy Shap-E vertex colours onto the pipeline's processed mesh."""
+    import numpy as np
+    import trimesh
+    from scipy.spatial import cKDTree
+
+    raw = trimesh.load(io.BytesIO(obj_str.encode("utf-8")), file_type="obj",
+                       force="mesh", process=False)
+    if raw.visual.kind != "vertex":
+        return glb_bytes, False
+    colors = np.asarray(raw.visual.vertex_colors)
+
+    scene = trimesh.load(io.BytesIO(glb_bytes), file_type="glb")
+    mesh = list(scene.geometry.values())[0] if hasattr(scene, "geometry") else scene
+
+    def norm(v):
+        lo = v.min(axis=0)
+        span = np.maximum(v.max(axis=0) - lo, 1e-9)
+        return (v - lo) / span
+
+    _, idx = cKDTree(norm(np.asarray(raw.vertices))).query(norm(np.asarray(mesh.vertices)))
+    out = trimesh.Trimesh(vertices=mesh.vertices, faces=mesh.faces,
+                          vertex_colors=colors[idx], process=False)
+    return out.export(file_type="glb"), True
 
 def _process_mesh(obj_str: str, title: str) -> Dict[str, Any]:
-    """Run the raw OBJ through the shared pipeline; fall back to plain trimesh."""
     reason = ""
     try:
         from mesh_processing.pipeline import MeshProcessingPipeline, PipelineConfig
-
         cfg = PipelineConfig(
             apply_texture=False,
             use_calibration_texture=False,
@@ -55,19 +77,26 @@ def _process_mesh(obj_str: str, title: str) -> Dict[str, Any]:
             file_type="obj",
         )
         if res.success and res.glb_bytes:
+            glb = res.glb_bytes
+            warns = list(res.warnings)
+            try:
+                glb, restored = _restore_vertex_colors(obj_str, glb)
+                if restored:
+                    warns.append("Vertex colours restored from raw Shap-E mesh")
+            except Exception as e:
+                warns.append(f"Vertex colour restore skipped: {e}")
             return {
-                "glb_bytes": res.glb_bytes,
+                "glb_bytes": glb,
                 "obj_str": res.obj_str or obj_str,
                 "stl_bytes": res.stl_bytes,
                 "poly_count": res.poly_count,
                 "vertex_count": res.vertex_count,
                 "pipeline_used": True,
-                "pipeline_warnings": list(res.warnings),
+                "pipeline_warnings": warns,
             }
         reason = "; ".join(res.errors) or "pipeline returned no GLB"
-    except Exception as e:  # keep the generation even if post-processing breaks
+    except Exception as e:
         reason = str(e)
-
     out = _basic_convert(obj_str)
     out.update({
         "obj_str": obj_str,

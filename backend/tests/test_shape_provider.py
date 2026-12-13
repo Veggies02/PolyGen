@@ -1,4 +1,8 @@
 from app.providers.shape_provider import _process_mesh
+import io
+from app.providers.shape_provider import _restore_vertex_colors
+import pytest
+from app.providers.shape_provider import _check_geometry
 
 CUBE_OBJ = """v -1 -1 -1
 v 1 -1 -1
@@ -31,9 +35,6 @@ def test_shape_mesh_goes_through_pipeline():
     assert out["poly_count"] == 12
     assert out["vertex_count"] >= 8
 
-import pytest
-from app.providers.shape_provider import _check_geometry
-
 
 def test_check_geometry_rejects_empty_mesh():
     with pytest.raises(RuntimeError):
@@ -54,3 +55,15 @@ def test_check_geometry_warns_on_open_mesh():
     res = _check_geometry(obj)
     assert res["watertight"] is False
     assert any("watertight" in w for w in res["geometry_warnings"])
+
+
+def test_restore_vertex_colors_roundtrip():
+    import trimesh
+    box = trimesh.creation.box()
+    obj = "".join(f"v {x} {y} {z} {1 if x > 0 else 0} 0 0\n" for x, y, z in box.vertices)
+    obj += "".join(f"f {a+1} {b+1} {c+1}\n" for a, b, c in box.faces)
+    out, ok = _restore_vertex_colors(obj, box.export(file_type="glb"))
+    assert ok
+    mesh = list(trimesh.load(io.BytesIO(out), file_type="glb").geometry.values())[0]
+    cols = mesh.visual.vertex_colors
+    assert cols[:, 0].max() == 255 and cols[:, 0].min() == 0
