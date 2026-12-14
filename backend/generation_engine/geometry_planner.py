@@ -11,6 +11,7 @@ import math
 from typing import Callable, Dict, List, Tuple
 
 from .spec_schema import (
+    AssemblySpec,
     ComponentSpec,
     DimensionsSpec,
     MaterialSpec,
@@ -21,6 +22,7 @@ from .spec_schema import (
     TransformSpec,
     UnsupportedPromptError,
 )
+from .subassembly_library import SubassemblyLibrary
 
 
 class GeometryPlanner:
@@ -68,6 +70,10 @@ class GeometryPlanner:
             # Geology / legacy compatibility
             "crystal_cluster": cls._plan_crystal_cluster,
             "helmet": cls._plan_helmet,
+            # Hierarchical Robotics & Machinery (GEM-06)
+            "inspection_robot": cls._plan_inspection_robot,
+            "cnc_machine": cls._plan_cnc_machine,
+            "printer_3d": cls._plan_printer_3d,
         }
 
         planner = planners.get(spec.object_name)
@@ -79,8 +85,12 @@ class GeometryPlanner:
             )
 
         spec.components = []
+        spec.assemblies = []
+        spec.root_assembly = None
         spec.relationships = []
         planner(spec)
+        if spec.root_assembly is None and spec.object_name in {"dslr_camera", "quadrotor_drone"}:
+            cls._promote_to_hierarchy(spec)
         spec.validate_for_construction()
         return spec
 
@@ -98,7 +108,7 @@ class GeometryPlanner:
 
     @staticmethod
     def _glass_mat(name: str = "glass_pane", rgb: Tuple[float, float, float] = (0.35, 0.62, 0.82)) -> MaterialSpec:
-        return MaterialSpec(name=name, category="glass", base_color_rgb=rgb, metallic=0.15, roughness=0.10)
+        return MaterialSpec(name=name, category="glass", base_color_rgb=rgb, metallic=0.15, roughness=0.08, opacity=0.38)
 
     @staticmethod
     def _emissive_mat(name: str = "warm_emitter", rgb: Tuple[float, float, float] = (0.98, 0.92, 0.72)) -> MaterialSpec:
@@ -297,6 +307,7 @@ class GeometryPlanner:
             spec.relationships.extend([
                 RelationshipSpec(source="arm_hinge", target="stem", relation=RelationshipType.ATTACHED_TO.value),
                 RelationshipSpec(source="shade_neck", target="stem", relation=RelationshipType.ATTACHED_TO.value),
+                RelationshipSpec(source="lampshade", target="shade_neck", relation=RelationshipType.ATTACHED_TO.value),
                 RelationshipSpec(
                     source="bulb",
                     target="lampshade",
@@ -396,6 +407,7 @@ class GeometryPlanner:
             )
         )
         spec.relationships.append(RelationshipSpec(source="backrest_rail", target="backrest_post_left", relation="spans"))
+        spec.relationships.append(RelationshipSpec(source="backrest_rail", target="backrest_post_right", relation="spans"))
 
         if cls._complexity(spec) == "high":
             # Vertical backrest slats + side leg stretchers
@@ -412,7 +424,7 @@ class GeometryPlanner:
                     )
                 )
                 spec.relationships.append(RelationshipSpec(source=slat, target="seat", relation=RelationshipType.POSITIONED_ABOVE.value))
-            for side, sx in [("left", -0.39), ("right", 0.39)]:
+            for side, sx, leg_ref in [("left", -0.39, "leg_fl"), ("right", 0.39, "leg_fr")]:
                 str_name = f"leg_stretcher_{side}"
                 spec.components.append(
                     ComponentSpec(
@@ -421,10 +433,10 @@ class GeometryPlanner:
                         material=pmat,
                         dimensions=DimensionsSpec(values={"radius": 0.025, "height": 0.74}),
                         transform=TransformSpec(position=(sx, 0.28, 0.0), rotation_deg=(90.0, 0.0, 0.0)),
-                        attach_to=f"leg_fl",
+                        attach_to=leg_ref,
                     )
                 )
-                spec.relationships.append(RelationshipSpec(source=str_name, target="leg_fl", relation=RelationshipType.CONNECTED_TO.value))
+                spec.relationships.append(RelationshipSpec(source=str_name, target=leg_ref, relation=RelationshipType.CONNECTED_TO.value))
 
         if spec.feature_flags.get("armrests"):
             for side, sx in [("left", -0.46), ("right", 0.46)]:
@@ -619,9 +631,10 @@ class GeometryPlanner:
             )
             spec.relationships.append(RelationshipSpec(source=cap_name, target="acoustic_body", relation="caps"))
 
-        # Front driver rings
+        # Front driver cones & rings
         for idx, dy in enumerate([0.45, 0.92]):
             dname = f"driver_ring_{idx+1}"
+            cname = f"driver_cone_{idx+1}"
             spec.components.append(
                 ComponentSpec(
                     name=dname,
@@ -632,9 +645,55 @@ class GeometryPlanner:
                     attach_to="acoustic_body",
                 )
             )
-            spec.relationships.append(RelationshipSpec(source=dname, target="acoustic_body", relation="mounted_on"))
+            spec.components.append(
+                ComponentSpec(
+                    name=cname,
+                    primitive=PrimitiveType.TRUNCATED_CONE,
+                    material=cls._dark_rubber(cname),
+                    dimensions=DimensionsSpec(values={"bottom_radius": 0.16, "top_radius": 0.06, "height": 0.06}),
+                    transform=TransformSpec(position=(0.0, dy, 0.42), rotation_deg=(90.0, 0.0, 0.0)),
+                    attach_to=dname,
+                )
+            )
+            spec.relationships.extend([
+                RelationshipSpec(source=dname, target="acoustic_body", relation="mounted_on"),
+                RelationshipSpec(source=cname, target=dname, relation=RelationshipType.INSIDE.value),
+                RelationshipSpec(source=cname, target="acoustic_body", relation=RelationshipType.ATTACHED_TO.value),
+            ])
+
+        # Efficient horizontal metallic speaker grille slats
+        slat_count = 5 if cls._complexity(spec) == "low" else 7
+        for s_idx in range(slat_count):
+            sy = 0.28 + s_idx * (0.80 / max(1, slat_count - 1))
+            sname = f"grille_slat_{s_idx+1}"
+            spec.components.append(
+                ComponentSpec(
+                    name=sname,
+                    primitive=PrimitiveType.BOX,
+                    material=cls._chrome_metal(sname),
+                    dimensions=DimensionsSpec(values={"width": 0.44, "height": 0.022, "depth": 0.025}),
+                    transform=TransformSpec(position=(0.0, sy, 0.455)),
+                    attach_to="acoustic_body",
+                )
+            )
+            spec.relationships.append(RelationshipSpec(source=sname, target="acoustic_body", relation=RelationshipType.ATTACHED_TO.value))
 
         if cls._complexity(spec) in {"medium", "high"}:
+            # Side passive bass radiators
+            for side, sx in [("left", -0.43), ("right", 0.43)]:
+                rname = f"passive_radiator_{side}"
+                spec.components.append(
+                    ComponentSpec(
+                        name=rname,
+                        primitive=PrimitiveType.CYLINDER,
+                        material=cls._dark_rubber(rname),
+                        dimensions=DimensionsSpec(values={"radius": 0.18, "height": 0.04}),
+                        transform=TransformSpec(position=(sx, 0.68, 0.0), rotation_deg=(0.0, 0.0, 90.0)),
+                        attach_to="acoustic_body",
+                    )
+                )
+                spec.relationships.append(RelationshipSpec(source=rname, target="acoustic_body", relation=RelationshipType.ATTACHED_TO.value))
+
             for b_idx, bx in enumerate([-0.14, 0.0, 0.14]):
                 bname = f"control_button_{b_idx+1}"
                 spec.components.append(
@@ -949,15 +1008,57 @@ class GeometryPlanner:
         )
         spec.relationships.append(RelationshipSpec(source="cabin", target="chassis_body", relation="mounted_on_top"))
 
-        # Wheels (4 or 6)
+        # Wheels (4 or 6) with semicircular extruded fender wheel-arch flares & recessed wheel wells
         wheel_r = 0.30
         z_positions = [1.10, -1.10] if spec.feature_flags.get("wheels", 4) != 6 else [1.15, 0.0, -1.15]
+        arch_steps = 10
+        r_in, r_out = 0.42, 0.50
+        outer_arc = [
+            (r_out * math.cos(math.pi * k / arch_steps), r_out * math.sin(math.pi * k / arch_steps))
+            for k in range(arch_steps + 1)
+        ]
+        inner_arc = [
+            (r_in * math.cos(math.pi * k / arch_steps), r_in * math.sin(math.pi * k / arch_steps))
+            for k in range(arch_steps, -1, -1)
+        ]
+        arch_profile = outer_arc + inner_arc
+
         for z_idx, wz in enumerate(z_positions):
-            for side, wx in [("l", -0.82), ("r", 0.82)]:
+            for side, wx, arch_x, well_x in [("l", -0.85, -0.84, -0.73), ("r", 0.85, 0.84, 0.73)]:
                 cls._add_wheel_assembly(
                     spec, f"wheel_{z_idx+1}_{side}", (wx, wheel_r + 0.06, wz),
                     major_radius=wheel_r, minor_radius=0.10, target_name="chassis_body", axis_x=True,
                 )
+                arch_name = f"wheel_arch_{z_idx+1}_{side}"
+                spec.components.append(
+                    ComponentSpec(
+                        name=arch_name,
+                        primitive=PrimitiveType.EXTRUDED_PROFILE,
+                        material=smat,
+                        dimensions=DimensionsSpec(values={"depth": 0.14}),
+                        profile_2d=arch_profile,
+                        transform=TransformSpec(position=(arch_x, wheel_r + 0.06, wz), rotation_deg=(0.0, 90.0, 0.0)),
+                        attach_to="chassis_body",
+                    )
+                )
+                well_name = f"wheel_well_{z_idx+1}_{side}"
+                spec.components.append(
+                    ComponentSpec(
+                        name=well_name,
+                        primitive=PrimitiveType.CYLINDER,
+                        material=cls._dark_rubber(well_name),
+                        dimensions=DimensionsSpec(values={"radius": 0.41, "height": 0.04}),
+                        transform=TransformSpec(position=(well_x, wheel_r + 0.06, wz), rotation_deg=(0.0, 0.0, 90.0)),
+                        attach_to="chassis_body",
+                    )
+                )
+                spec.relationships.extend([
+                    RelationshipSpec(source=arch_name, target="chassis_body", relation=RelationshipType.ATTACHED_TO.value),
+                    RelationshipSpec(source=arch_name, target=f"wheel_{z_idx+1}_{side}_tire", relation=RelationshipType.SURROUNDING.value),
+                    RelationshipSpec(source=well_name, target="chassis_body", relation=RelationshipType.ATTACHED_TO.value),
+                    RelationshipSpec(source=well_name, target=arch_name, relation=RelationshipType.ATTACHED_TO.value),
+                    RelationshipSpec(source=well_name, target=f"wheel_{z_idx+1}_{side}_tire", relation=RelationshipType.ATTACHED_TO.value),
+                ])
 
         if spec.feature_flags.get("spoiler"):
             spec.components.append(
@@ -1770,3 +1871,421 @@ class GeometryPlanner:
             )
             spec.relationships.append(RelationshipSpec(source=pname, target="helmet_shell", relation="mounted_on"))
         spec.relationships.append(RelationshipSpec(source="visor_shield", target="helmet_shell", relation="mounted_front"))
+
+    # ------------------------------------------------------------------
+    # GEM-06 Hierarchical Multi-Component Showcase Planners
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def _promote_to_hierarchy(cls, spec: ObjectSpecification) -> None:
+        """Promotes flat showcase components (dslr_camera, quadrotor_drone) into a nested AssemblySpec tree."""
+        if spec.object_name == "dslr_camera":
+            body_comps, lens_comps, ctrl_comps = [], [], []
+            for c in spec.components:
+                if "lens" in c.name:
+                    lens_comps.append(c)
+                elif any(k in c.name for k in ("shutter", "dial", "viewfinder", "display", "screen", "flash")):
+                    ctrl_comps.append(c)
+                else:
+                    body_comps.append(c)
+            children: List[AssemblySpec] = []
+            if body_comps:
+                children.append(AssemblySpec(id="camera_body_assembly", name="CameraBodyAssembly", parent_id="dslr_camera_root", components=body_comps))
+            if lens_comps:
+                children.append(AssemblySpec(id="lens_assembly", name="InterchangeableLensAssembly", parent_id="dslr_camera_root", components=lens_comps))
+            if ctrl_comps:
+                children.append(AssemblySpec(id="controls_assembly", name="ControlsAndDisplayAssembly", parent_id="dslr_camera_root", components=ctrl_comps))
+            spec.root_assembly = AssemblySpec(id="dslr_camera_root", name="DSLR_Camera", child_assemblies=children)
+        elif spec.object_name == "quadrotor_drone":
+            airframe, propulsion, payload, gear = [], [], [], []
+            for c in spec.components:
+                if any(k in c.name for k in ("arm_", "motor_", "propeller_", "rotor")):
+                    propulsion.append(c)
+                elif any(k in c.name for k in ("camera", "gimbal", "battery", "sensor")):
+                    payload.append(c)
+                elif "skid" in c.name or "gear" in c.name or "landing" in c.name:
+                    gear.append(c)
+                else:
+                    airframe.append(c)
+            children = []
+            if airframe:
+                children.append(AssemblySpec(id="airframe_assembly", name="AirframeAssembly", parent_id="quadrotor_root", components=airframe))
+            if propulsion:
+                children.append(AssemblySpec(id="propulsion_assembly", name="PropulsionAssembly", parent_id="quadrotor_root", components=propulsion))
+            if payload:
+                children.append(AssemblySpec(id="payload_assembly", name="GimbalAndBatteryAssembly", parent_id="quadrotor_root", components=payload))
+            if gear:
+                children.append(AssemblySpec(id="landing_gear_assembly", name="LandingGearAssembly", parent_id="quadrotor_root", components=gear))
+            spec.root_assembly = AssemblySpec(id="quadrotor_root", name="AutonomousQuadrotor", child_assemblies=children)
+
+    @classmethod
+    def _plan_inspection_robot(cls, spec: ObjectSpecification) -> None:
+        pmat = spec.primary_material
+        if pmat.category == "plastic":
+            pmat = MaterialSpec(name="robot_alu", category="brushed_aluminium", base_color_rgb=(0.74, 0.77, 0.80), metallic=0.86, roughness=0.30)
+
+        # 1. Chassis Assembly (+ nested Battery Pack & Mounting Brackets)
+        chassis_plate = ComponentSpec(
+            id="chassis_main_frame",
+            name="chassis_main_frame",
+            primitive=PrimitiveType.BEVELED_BOX,
+            material=pmat,
+            dimensions=DimensionsSpec(values={"width": 1.24, "height": 0.24, "depth": 1.84, "bevel": 0.03}),
+            transform=TransformSpec(position=(0.0, 0.44, 0.0)),
+        )
+        bat_asm, bat_rels = SubassemblyLibrary.battery_pack(
+            assembly_id="battery_assembly",
+            name="BatteryAssembly",
+            width=0.52,
+            height=0.18,
+            depth=0.40,
+            transform=TransformSpec(position=(0.0, 0.65, -0.45)),
+            parent_id="chassis_assembly",
+        )
+        brk_l, brk_l_rels = SubassemblyLibrary.bracket_assembly(
+            assembly_id="bracket_left",
+            name="MountingBracketLeft",
+            size=0.18,
+            transform=TransformSpec(position=(-0.44, 0.58, 0.45)),
+            parent_id="chassis_assembly",
+        )
+        brk_r, brk_r_rels = SubassemblyLibrary.bracket_assembly(
+            assembly_id="bracket_right",
+            name="MountingBracketRight",
+            size=0.18,
+            transform=TransformSpec(position=(0.44, 0.58, 0.45)),
+            parent_id="chassis_assembly",
+        )
+        chassis_asm = AssemblySpec(
+            id="chassis_assembly",
+            name="ChassisAssembly",
+            parent_id="inspection_robot_root",
+            components=[chassis_plate],
+            child_assemblies=[bat_asm, brk_l, brk_r],
+        )
+
+        # 2. Mobility Assembly (4 instanced rubber wheels + hubs + suspension struts)
+        mob_asm, mob_rels = SubassemblyLibrary.four_wheel_arrangement(
+            assembly_id="mobility_assembly",
+            name="MobilityAssembly",
+            track_width=1.42,
+            wheelbase=1.34,
+            wheel_radius=0.22,
+            tire_thickness=0.08,
+            parent_id="inspection_robot_root",
+        )
+
+        # 3. Vision Assembly (2 horizontally aligned front cameras)
+        cam_l, cam_l_rels = SubassemblyLibrary.camera_module(
+            assembly_id="front_camera_left",
+            name="FrontCameraLeft",
+            width=0.18,
+            transform=TransformSpec(position=(-0.28, 0.58, 0.94)),
+            parent_id="vision_assembly",
+        )
+        cam_r, cam_r_rels = SubassemblyLibrary.camera_module(
+            assembly_id="front_camera_right",
+            name="FrontCameraRight",
+            width=0.18,
+            transform=TransformSpec(position=(0.28, 0.58, 0.94)),
+            parent_id="vision_assembly",
+        )
+        vision_asm = AssemblySpec(
+            id="vision_assembly",
+            name="VisionAssembly",
+            parent_id="inspection_robot_root",
+            child_assemblies=[cam_l, cam_r],
+        )
+
+        # 4. Sensor Assembly (rotating mast + LiDAR housing)
+        mast = ComponentSpec(
+            id="lidar_rotating_mast",
+            name="lidar_rotating_mast",
+            primitive=PrimitiveType.CYLINDER,
+            material=cls._chrome_metal("mast_steel"),
+            dimensions=DimensionsSpec(values={"radius": 0.055, "height": 0.44}),
+            transform=TransformSpec(position=(0.0, 0.78, 0.25)),
+        )
+        lidar_mod, lidar_rels = SubassemblyLibrary.sensor_module(
+            assembly_id="lidar_sensor_module",
+            name="LiDARHousing",
+            radius=0.14,
+            height=0.15,
+            transform=TransformSpec(position=(0.0, 1.07, 0.25)),
+            parent_id="sensor_assembly",
+        )
+        sensor_asm = AssemblySpec(
+            id="sensor_assembly",
+            name="SensorAssembly",
+            parent_id="inspection_robot_root",
+            components=[mast],
+            child_assemblies=[lidar_mod],
+        )
+
+        spec.root_assembly = AssemblySpec(
+            id="inspection_robot_root",
+            name="IndustrialInspectionRobot",
+            child_assemblies=[chassis_asm, mob_asm, vision_asm, sensor_asm],
+        )
+        spec.relationships.extend(bat_rels + brk_l_rels + brk_r_rels + mob_rels + cam_l_rels + cam_r_rels + lidar_rels)
+        spec.relationships.extend([
+            RelationshipSpec(source="battery_assembly_enclosure", target="chassis_main_frame", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="bracket_left_base_plate", target="chassis_main_frame", relation=RelationshipType.FIXED_TO.value),
+            RelationshipSpec(source="bracket_right_base_plate", target="chassis_main_frame", relation=RelationshipType.FIXED_TO.value),
+            RelationshipSpec(source="front_camera_left_housing", target="chassis_main_frame", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="front_camera_right_housing", target="chassis_main_frame", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="front_camera_right_housing", target="front_camera_left_housing", relation=RelationshipType.ALIGNED_WITH.value),
+            RelationshipSpec(source="lidar_rotating_mast", target="chassis_main_frame", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="lidar_sensor_module_housing", target="lidar_rotating_mast", relation=RelationshipType.ROTATES_AROUND.value),
+        ])
+        for tag in ("front_left", "front_right", "rear_left", "rear_right"):
+            spec.relationships.append(
+                RelationshipSpec(source=f"mobility_assembly_{tag}_strut", target="chassis_main_frame", relation=RelationshipType.ATTACHED_TO.value)
+            )
+
+    @classmethod
+    def _plan_cnc_machine(cls, spec: ObjectSpecification) -> None:
+        frame_asm, frame_rels = SubassemblyLibrary.rectangular_frame(
+            assembly_id="cnc_frame_assembly",
+            name="SteelFrameAssembly",
+            width=1.44,
+            height=1.10,
+            depth=1.40,
+            beam=0.08,
+            parent_id="cnc_machine_root",
+        )
+        y_act, y_rels = SubassemblyLibrary.linear_actuator_assembly(
+            assembly_id="y_axis_assembly",
+            name="YAxisBedAssembly",
+            length=1.16,
+            transform=TransformSpec(position=(0.0, 0.14, 0.0), rotation_deg=(0.0, 90.0, 0.0)),
+            parent_id="cnc_machine_root",
+        )
+        work_bed = ComponentSpec(
+            id="cnc_work_bed",
+            name="cnc_work_bed",
+            primitive=PrimitiveType.BEVELED_BOX,
+            material=cls._chrome_metal("cnc_bed_alu"),
+            dimensions=DimensionsSpec(values={"width": 0.92, "height": 0.05, "depth": 0.92, "bevel": 0.01}),
+            transform=TransformSpec(position=(0.0, 0.25, 0.0)),
+        )
+        y_act.components.append(work_bed)
+
+        x_act, x_rels = SubassemblyLibrary.linear_actuator_assembly(
+            assembly_id="x_axis_gantry",
+            name="XAxisGantryAssembly",
+            length=1.28,
+            transform=TransformSpec(position=(0.0, 0.86, 0.0)),
+            parent_id="cnc_machine_root",
+        )
+
+        spindle_housing = ComponentSpec(
+            name="z_spindle_housing",
+            primitive=PrimitiveType.BEVELED_BOX,
+            material=MaterialSpec(name="spindle_alu", category="brushed_aluminium", base_color_rgb=(0.68, 0.72, 0.78), metallic=0.85, roughness=0.28),
+            dimensions=DimensionsSpec(values={"width": 0.18, "height": 0.34, "depth": 0.18, "bevel": 0.015}),
+            transform=TransformSpec(position=(0.0, 0.82, 0.14)),
+        )
+        spindle_motor = ComponentSpec(
+            name="z_stepper_motor",
+            primitive=PrimitiveType.BOX,
+            material=MaterialSpec(name="stepper_black", category="plastic", base_color_rgb=(0.14, 0.15, 0.17), metallic=0.1, roughness=0.55),
+            dimensions=DimensionsSpec(values={"width": 0.14, "height": 0.14, "depth": 0.14}),
+            transform=TransformSpec(position=(0.0, 1.06, 0.14)),
+        )
+        spindle_chuck = ComponentSpec(
+            name="z_spindle_chuck",
+            primitive=PrimitiveType.CYLINDER,
+            material=cls._chrome_metal("chuck_steel"),
+            dimensions=DimensionsSpec(values={"radius": 0.045, "height": 0.14}),
+            transform=TransformSpec(position=(0.0, 0.58, 0.14)),
+        )
+        spindle_bit = ComponentSpec(
+            name="z_cutting_tool",
+            primitive=PrimitiveType.CONE,
+            material=cls._chrome_metal("carbide_bit"),
+            dimensions=DimensionsSpec(values={"radius": 0.018, "height": 0.12}),
+            transform=TransformSpec(position=(0.0, 0.45, 0.14), rotation_deg=(180.0, 0.0, 0.0)),
+        )
+        z_asm = AssemblySpec(
+            id="z_axis_spindle_assembly",
+            name="ZAxisSpindleAssembly",
+            parent_id="cnc_machine_root",
+            components=[spindle_housing, spindle_motor, spindle_chuck, spindle_bit],
+        )
+
+        ctrl_box = ComponentSpec(
+            name="control_enclosure_box",
+            primitive=PrimitiveType.BEVELED_BOX,
+            material=MaterialSpec(name="ctrl_steel", category="painted_metal", base_color_rgb=(0.20, 0.23, 0.27), metallic=0.65, roughness=0.42),
+            dimensions=DimensionsSpec(values={"width": 0.34, "height": 0.52, "depth": 0.42, "bevel": 0.02}),
+            transform=TransformSpec(position=(0.94, 0.28, 0.0)),
+        )
+        disp_asm, disp_rels = SubassemblyLibrary.display_module(
+            assembly_id="cnc_display",
+            name="ControlDisplay",
+            width=0.24,
+            height=0.16,
+            transform=TransformSpec(position=(0.94, 0.42, 0.22)),
+            parent_id="control_enclosure_assembly",
+        )
+        ctrl_asm = AssemblySpec(
+            id="control_enclosure_assembly",
+            name="ControlEnclosureAssembly",
+            parent_id="cnc_machine_root",
+            components=[ctrl_box],
+            child_assemblies=[disp_asm],
+        )
+
+        spec.root_assembly = AssemblySpec(
+            id="cnc_machine_root",
+            name="DesktopCNCMachine",
+            child_assemblies=[frame_asm, y_act, x_act, z_asm, ctrl_asm],
+        )
+        spec.relationships.extend(frame_rels + y_rels + x_rels + disp_rels)
+        spec.relationships.extend([
+            RelationshipSpec(source="cnc_work_bed", target="y_axis_assembly_carriage", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="y_axis_assembly_guide_rail", target="cnc_frame_assembly_base_bed", relation=RelationshipType.FIXED_TO.value),
+            RelationshipSpec(source="x_axis_gantry_guide_rail", target="cnc_frame_assembly_top_rail_left", relation=RelationshipType.ATTACHED_TO.value),
+            RelationshipSpec(source="x_axis_gantry_guide_rail", target="cnc_frame_assembly_top_rail_right", relation=RelationshipType.ATTACHED_TO.value),
+            RelationshipSpec(source="z_spindle_housing", target="x_axis_gantry_carriage", relation=RelationshipType.SLIDES_ALONG.value),
+            RelationshipSpec(source="z_stepper_motor", target="z_spindle_housing", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="z_spindle_chuck", target="z_spindle_housing", relation=RelationshipType.ATTACHED_TO.value),
+            RelationshipSpec(source="z_cutting_tool", target="z_spindle_chuck", relation=RelationshipType.INSERTED_INTO.value),
+            RelationshipSpec(source="cnc_display_bezel", target="control_enclosure_box", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="control_enclosure_box", target="cnc_frame_assembly_base_bed", relation=RelationshipType.ATTACHED_TO.value),
+        ])
+
+    @classmethod
+    def _plan_printer_3d(cls, spec: ObjectSpecification) -> None:
+        frame_asm, frame_rels = SubassemblyLibrary.rectangular_frame(
+            assembly_id="printer_frame_assembly",
+            name="PrinterFrameAssembly",
+            width=0.96,
+            height=1.08,
+            depth=0.90,
+            beam=0.055,
+            parent_id="printer_3d_root",
+        )
+        print_bed = ComponentSpec(
+            name="heated_print_bed",
+            primitive=PrimitiveType.BEVELED_BOX,
+            material=MaterialSpec(name="pei_bed", category="brushed_aluminium", base_color_rgb=(0.22, 0.24, 0.28), metallic=0.75, roughness=0.35),
+            dimensions=DimensionsSpec(values={"width": 0.62, "height": 0.03, "depth": 0.62, "bevel": 0.008}),
+            transform=TransformSpec(position=(0.0, 0.16, 0.0)),
+        )
+        bed_rail = ComponentSpec(
+            name="y_bed_rail",
+            primitive=PrimitiveType.BOX,
+            material=cls._chrome_metal("y_rail_alu"),
+            dimensions=DimensionsSpec(values={"width": 0.08, "height": 0.06, "depth": 0.78}),
+            transform=TransformSpec(position=(0.0, 0.10, 0.0)),
+        )
+        bed_asm = AssemblySpec(
+            id="print_bed_assembly",
+            name="PrintBedAssembly",
+            parent_id="printer_3d_root",
+            components=[bed_rail, print_bed],
+        )
+
+        z_rod_l = ComponentSpec(
+            name="z_axis_rod_left",
+            primitive=PrimitiveType.CYLINDER,
+            material=cls._chrome_metal("z_rod_steel"),
+            dimensions=DimensionsSpec(values={"radius": 0.022, "height": 1.08}),
+            transform=TransformSpec(position=(-0.45, 0.595, 0.0)),
+        )
+        z_rod_r = ComponentSpec(
+            name="z_axis_rod_right",
+            primitive=PrimitiveType.CYLINDER,
+            material=cls._chrome_metal("z_rod_steel"),
+            dimensions=DimensionsSpec(values={"radius": 0.022, "height": 1.08}),
+            transform=TransformSpec(position=(0.45, 0.595, 0.0)),
+            instance_of="z_axis_rod_left",
+        )
+        x_rail = ComponentSpec(
+            name="x_gantry_rail",
+            primitive=PrimitiveType.BOX,
+            material=cls._chrome_metal("x_rail_alu"),
+            dimensions=DimensionsSpec(values={"width": 0.86, "height": 0.06, "depth": 0.07}),
+            transform=TransformSpec(position=(0.0, 0.72, 0.0)),
+        )
+        ext_body = ComponentSpec(
+            name="extruder_carriage",
+            primitive=PrimitiveType.BEVELED_BOX,
+            material=MaterialSpec(name="extruder_abs", category="plastic", base_color_rgb=(0.15, 0.16, 0.19), metallic=0.08, roughness=0.52),
+            dimensions=DimensionsSpec(values={"width": 0.16, "height": 0.18, "depth": 0.15, "bevel": 0.012}),
+            transform=TransformSpec(position=(0.0, 0.72, 0.08)),
+        )
+        nozzle = ComponentSpec(
+            name="hotend_nozzle",
+            primitive=PrimitiveType.CONE,
+            material=MaterialSpec(name="brass_nozzle", category="metal", base_color_rgb=(0.86, 0.68, 0.24), metallic=0.92, roughness=0.22),
+            dimensions=DimensionsSpec(values={"radius": 0.024, "height": 0.08}),
+            transform=TransformSpec(position=(0.0, 0.59, 0.08), rotation_deg=(180.0, 0.0, 0.0)),
+        )
+        fan_asm, fan_rels = SubassemblyLibrary.cooling_fan_assembly(
+            assembly_id="hotend_fan",
+            name="HotendCoolingFan",
+            size=0.14,
+            transform=TransformSpec(position=(0.0, 0.72, 0.18)),
+            parent_id="x_gantry_assembly",
+        )
+        gantry_asm = AssemblySpec(
+            id="x_gantry_assembly",
+            name="XGantryAndExtruderAssembly",
+            parent_id="printer_3d_root",
+            components=[z_rod_l, z_rod_r, x_rail, ext_body, nozzle],
+            child_assemblies=[fan_asm],
+        )
+
+        spool_arm = ComponentSpec(
+            name="spool_holder_arm",
+            primitive=PrimitiveType.BOX,
+            material=cls._chrome_metal("spool_arm"),
+            dimensions=DimensionsSpec(values={"width": 0.05, "height": 0.24, "depth": 0.05}),
+            transform=TransformSpec(position=(-0.45, 1.30, 0.0)),
+        )
+        spool_ring = ComponentSpec(
+            name="filament_spool",
+            primitive=PrimitiveType.TORUS,
+            material=MaterialSpec(name="pla_filament", category="plastic", base_color_rgb=(0.18, 0.62, 0.88), metallic=0.05, roughness=0.42),
+            dimensions=DimensionsSpec(values={"major_radius": 0.16, "minor_radius": 0.055}),
+            transform=TransformSpec(position=(-0.45, 1.46, 0.0), rotation_deg=(0.0, 90.0, 0.0)),
+        )
+        spool_asm = AssemblySpec(
+            id="spool_assembly",
+            name="FilamentSpoolAssembly",
+            parent_id="printer_3d_root",
+            components=[spool_arm, spool_ring],
+        )
+
+        disp_asm, disp_rels = SubassemblyLibrary.display_module(
+            assembly_id="printer_display",
+            name="ControlDisplayAssembly",
+            width=0.28,
+            height=0.16,
+            transform=TransformSpec(position=(0.30, 0.14, 0.49), rotation_deg=(-25.0, 0.0, 0.0)),
+            parent_id="printer_3d_root",
+        )
+
+        spec.root_assembly = AssemblySpec(
+            id="printer_3d_root",
+            name="Desktop3DPrinter",
+            child_assemblies=[frame_asm, bed_asm, gantry_asm, spool_asm, disp_asm],
+        )
+        spec.relationships.extend(frame_rels + fan_rels + disp_rels)
+        spec.relationships.extend([
+            RelationshipSpec(source="heated_print_bed", target="y_bed_rail", relation=RelationshipType.SLIDES_ALONG.value),
+            RelationshipSpec(source="y_bed_rail", target="printer_frame_assembly_base_bed", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="z_axis_rod_left", target="printer_frame_assembly_base_bed", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="z_axis_rod_right", target="printer_frame_assembly_base_bed", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="x_gantry_rail", target="z_axis_rod_left", relation=RelationshipType.SLIDES_ALONG.value),
+            RelationshipSpec(source="x_gantry_rail", target="z_axis_rod_right", relation=RelationshipType.SLIDES_ALONG.value),
+            RelationshipSpec(source="extruder_carriage", target="x_gantry_rail", relation=RelationshipType.SLIDES_ALONG.value),
+            RelationshipSpec(source="hotend_nozzle", target="extruder_carriage", relation=RelationshipType.ATTACHED_TO.value),
+            RelationshipSpec(source="hotend_fan_frame", target="extruder_carriage", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="spool_holder_arm", target="printer_frame_assembly_top_rail_left", relation=RelationshipType.MOUNTED_ON.value),
+            RelationshipSpec(source="filament_spool", target="spool_holder_arm", relation=RelationshipType.ROTATES_AROUND.value),
+            RelationshipSpec(source="printer_display_bezel", target="printer_frame_assembly_base_bed", relation=RelationshipType.MOUNTED_ON.value),
+        ])

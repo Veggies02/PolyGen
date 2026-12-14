@@ -5,11 +5,13 @@ Prompt -> Structured ObjectSpecification -> GeometryPlanner -> ComponentLibrary 
 """
 
 from .spec_schema import (
+    AssemblySpec,
     ComponentSpec,
     DimensionConstraints,
     DimensionsSpec,
     MaterialFinish,
     MaterialSpec,
+    NestedAssemblySpec,
     ObjectSpecification,
     PrimitiveType,
     RelationshipSpec,
@@ -18,6 +20,7 @@ from .spec_schema import (
     UnsupportedPromptError,
     SpecificationValidationError,
 )
+from .subassembly_library import SubassemblyLibrary
 from .prompt_interpreter import PromptInterpreter
 from .component_library import ComponentLibrary
 from .geometry_planner import GeometryPlanner
@@ -29,8 +32,11 @@ from .quality_evaluator import (
     QualityEvaluator,
 )
 from .pipeline_adapter import PipelineAdapter
+from .llm_planner import LLMPlanResult, LLMPlannerConfig, LocalLLMPlanner
 
 __all__ = [
+    "AssemblySpec",
+    "NestedAssemblySpec",
     "ComponentSpec",
     "DimensionsSpec",
     "MaterialSpec",
@@ -42,6 +48,7 @@ __all__ = [
     "SpecificationValidationError",
     "PromptInterpreter",
     "ComponentLibrary",
+    "SubassemblyLibrary",
     "GeometryPlanner",
     "AssemblyEngine",
     "AssemblyResult",
@@ -51,4 +58,7 @@ __all__ = [
     "GeometryQualityReport",
     "QualityEvaluator",
     "PipelineAdapter",
+    "LLMPlanResult",
+    "LLMPlannerConfig",
+    "LocalLLMPlanner",
 ]

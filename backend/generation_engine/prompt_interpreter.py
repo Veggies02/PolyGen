@@ -28,6 +28,19 @@ class PromptInterpreter:
     """
 
     OBJECT_PATTERNS: List[Tuple[str, str, List[str]]] = [
+        # Hierarchical Robotics & Machinery (matched before generic sub-components like 'camera')
+        ("inspection_robot", "robotics", [
+            r"\binspection\s+robot\b", r"\bindustrial\s+robot\b", r"\bautonomous\s+robot\b",
+            r"\brover\b", r"\bmobile\s+robot\b", r"\brobot\b",
+        ]),
+        ("cnc_machine", "machinery", [
+            r"\bcnc\s+machine\b", r"\bcnc\s+router\b", r"\bcnc\s+mill\b",
+            r"\bdesktop\s+cnc\b", r"\bmilling\s+machine\b", r"\bcnc\b",
+        ]),
+        ("printer_3d", "machinery", [
+            r"\b3d\s+printer\b", r"\bdesktop\s+3d\s+printer\b", r"\bfdm\s+printer\b",
+            r"\badditive\s+manufacturing\b", r"\b3d\s+printing\s+machine\b",
+        ]),
         # Furniture
         ("desk_lamp", "furniture", [
             r"\bdesk\s+lamp\b", r"\breading\s+lamp\b", r"\btable\s+lamp\b",
@@ -209,6 +222,7 @@ class PromptInterpreter:
         "quadrotor_drone", "compact_car", "motorcycle", "passenger_airplane",
         "residential_house", "observation_tower", "suspension_bridge", "commercial_building",
         "bottle", "mug", "backpack", "wall_clock",
+        "inspection_robot", "cnc_machine", "printer_3d",
     ]
 
     UNSUPPORTED_SUBJECT_PATTERNS: List[str] = [
