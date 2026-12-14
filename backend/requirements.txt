@@ -11,3 +11,4 @@ scipy>=1.11.0
 xatlas>=0.0.9
 pillow>=10.0.0
 fast-simplification>=0.2.0
+manifold3d>=3.0.0

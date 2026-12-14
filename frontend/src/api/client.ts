@@ -158,4 +158,29 @@ export const api = {
     if (!res.ok) throw new Error('Failed to fetch texture providers');
     return res.json();
   },
+
+  async getSubassemblies(): Promise<import('../types').SubassemblyCatalogItem[]> {
+    const res = await fetch(`${API_BASE}/mesh/subassemblies`);
+    if (!res.ok) throw new Error('Failed to fetch subassembly library');
+    return res.json();
+  },
+
+  async buildSubassembly(payload: {
+    builder_name: string;
+    name?: string;
+    position?: [number, number, number];
+    rotation_deg?: [number, number, number];
+    params?: Record<string, number>;
+  }): Promise<import('../types').SubassemblyBuildResponse> {
+    const res = await fetch(`${API_BASE}/mesh/subassemblies/build`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Subassembly build failed' }));
+      throw new Error(err.detail || 'Subassembly build failed');
+    }
+    return res.json();
+  },
 };

@@ -8,8 +8,26 @@ import type {
   ViewerOptions, 
   TransformData,
   ModelAnnotation,
-  MeasurementData 
+  MeasurementData,
+  SceneHierarchyNode,
+  MaterialEditProps,
+  SceneEditorBridge,
 } from './types';
+import {
+  createEmptyHistory,
+  pushEditAction,
+  stepRedo,
+  stepUndo,
+  type EditHistoryState,
+} from './utils/assemblyHistory';
+import type {
+  BooleanOpType,
+  SliceKeepMode,
+  SnapConfig,
+  SubElementSelection,
+} from './modeling/modelingTypes';
+import { createEmptySubSelection } from './modeling/meshSelection';
+import { modelingApi } from './modeling/modelingOperations';
 import { api } from './api/client';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
@@ -116,6 +134,296 @@ export const App: React.FC = () => {
     scale: [1, 1, 1],
   });
   const [explodeFactor, setExplodeFactor] = useState<number>(0);
+
+  // Hierarchical Assembly Tree & Editing State (GEM-06 / GEM-07)
+  const [hierarchyTree, setHierarchyTree] = useState<SceneHierarchyNode | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hiddenNodeIds, setHiddenNodeIds] = useState<Record<string, boolean>>({});
+  const [editHistory, setEditHistory] = useState<EditHistoryState>(() => createEmptyHistory());
+  const editorBridgeRef = useRef<SceneEditorBridge | null>(null);
+  const [subSelection, setSubSelection] = useState<SubElementSelection>(() => createEmptySubSelection('object'));
+  const [snapConfig, setSnapConfig] = useState<SnapConfig>({
+    enabled: false,
+    gridSnap: true,
+    vertexSnap: true,
+    edgeSnap: false,
+    increment: 0.05,
+    threshold: 0.08,
+  });
+
+  const findTreeNode = useCallback((node: SceneHierarchyNode | null, id: string): SceneHierarchyNode | null => {
+    if (!node) return null;
+    if (node.id === id) return node;
+    for (const c of node.children) {
+      const found = findTreeNode(c, id);
+      if (found) return found;
+    }
+    return null;
+  }, []);
+
+  const handleHierarchyChange = useCallback((tree: SceneHierarchyNode | null) => {
+    setHierarchyTree(tree);
+    setSelectedNodeId(null);
+    setHiddenNodeIds({});
+    setEditHistory(createEmptyHistory());
+  }, []);
+
+  const handleToggleNodeVisibility = useCallback((nodeId: string) => {
+    setHiddenNodeIds((prev) => {
+      const prevHidden = Boolean(prev[nodeId]);
+      const nextHidden = !prevHidden;
+      setEditHistory((h) => pushEditAction(h, { type: 'visibility', nodeId, prevHidden, nextHidden }));
+      return { ...prev, [nodeId]: nextHidden };
+    });
+  }, []);
+
+  const handleNodeTransformCommit = useCallback((nodeId: string, prev: TransformData, next: TransformData) => {
+    setEditHistory((h) => pushEditAction(h, { type: 'transform', nodeId, prev, next }));
+    const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+    if (snap) setHierarchyTree(snap);
+  }, []);
+
+  const handleUpdateNodeTransform = useCallback((nodeId: string, next: TransformData) => {
+    const cur = findTreeNode(hierarchyTree, nodeId);
+    const prev: TransformData = {
+      position: cur?.position || [0, 0, 0],
+      rotation: cur?.rotation || [0, 0, 0],
+      scale: cur?.scale || [1, 1, 1],
+    };
+    editorBridgeRef.current?.setNodeTransform(nodeId, next);
+    const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+    if (snap) setHierarchyTree(snap);
+    setEditHistory((h) => pushEditAction(h, { type: 'transform', nodeId, prev, next }));
+  }, [findTreeNode, hierarchyTree]);
+
+  const handleUpdateNodeMaterial = useCallback((nodeId: string, next: MaterialEditProps, applyToSubtree = false) => {
+    const cur = findTreeNode(hierarchyTree, nodeId);
+    const prev: MaterialEditProps = cur?.materialProps || {
+      colorHex: '#9aa0a8',
+      metallic: 0.2,
+      roughness: 0.6,
+      opacity: 1,
+      transparent: false,
+    };
+    editorBridgeRef.current?.setNodeMaterial(nodeId, next, applyToSubtree);
+    const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+    if (snap) setHierarchyTree(snap);
+    setEditHistory((h) => pushEditAction(h, { type: 'material', nodeId, prev, next, applyToSubtree }));
+  }, [findTreeNode, hierarchyTree]);
+
+  const handleAddSubassembly = useCallback(async (payload: {
+    builder_name: string;
+    parentId: string | null;
+    position: [number, number, number];
+  }) => {
+    const res = await api.buildSubassembly({
+      builder_name: payload.builder_name,
+      position: payload.position,
+    });
+    const updatedTree = await editorBridgeRef.current?.addSubassemblyGlb(payload.parentId, res.glb_base64);
+    if (updatedTree) {
+      setHierarchyTree(updatedTree);
+      setEditHistory((h) => pushEditAction(h, {
+        type: 'add_node',
+        parentId: payload.parentId,
+        nodeId: res.assembly_id,
+        nodeName: res.name,
+      }));
+    }
+  }, []);
+
+  const handleRemoveNode = useCallback((nodeId: string) => {
+    const removed = findTreeNode(hierarchyTree, nodeId);
+    if (!removed) return;
+    const updatedTree = editorBridgeRef.current?.removeNode(nodeId);
+    if (updatedTree) {
+      setHierarchyTree(updatedTree);
+      if (selectedNodeId === nodeId) {
+        setSelectedNodeId(null);
+      }
+      setEditHistory((h) => pushEditAction(h, {
+        type: 'remove_node',
+        parentId: removed.parentId ?? null,
+        node: removed,
+      }));
+    }
+  }, [findTreeNode, hierarchyTree, selectedNodeId]);
+
+  const handleDuplicateNode = useCallback((nodeId: string) => {
+    const snap = editorBridgeRef.current?.duplicateNode(nodeId, [0.35, 0, 0]);
+    if (snap) setHierarchyTree(snap);
+  }, []);
+
+  const handleMirrorNode = useCallback((nodeId: string, axis: 'x' | 'y' | 'z', space: 'local' | 'world') => {
+    const snap = editorBridgeRef.current?.mirrorNode(nodeId, axis, space);
+    if (snap) setHierarchyTree(snap);
+  }, []);
+
+  const handleBooleanOp = useCallback(async (nodeAId: string, nodeBId: string, op: BooleanOpType) => {
+    const glbA = await editorBridgeRef.current?.exportNodeGlbBase64(nodeAId);
+    const glbB = await editorBridgeRef.current?.exportNodeGlbBase64(nodeBId);
+    if (!glbA || !glbB) throw new Error('Select two valid mesh components for Boolean CSG.');
+    const res = await modelingApi.booleanOp(glbA, glbB, op);
+    const replaced = await editorBridgeRef.current?.replaceNodeGeometryFromGlb(nodeAId, res.glb_base64);
+    if (replaced?.tree) {
+      setHierarchyTree(replaced.tree);
+      setEditHistory((h) => pushEditAction(h, {
+        type: 'replace_geometry',
+        nodeId: nodeAId,
+        prevGeoKey: replaced.prevGeoKey,
+        nextGeoKey: replaced.nextGeoKey,
+      }));
+    }
+  }, []);
+
+  const handleSliceNode = useCallback(async (nodeId: string, axis: 'x' | 'y' | 'z', keep: SliceKeepMode, cap: boolean) => {
+    const glb = await editorBridgeRef.current?.exportNodeGlbBase64(nodeId);
+    if (!glb) throw new Error('Select a valid mesh component to slice.');
+    const normal: [number, number, number] = axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+    const node = findTreeNode(hierarchyTree, nodeId);
+    const orig: [number, number, number] = node?.position || [0, 0, 0];
+    const res = await modelingApi.sliceMesh(glb, normal, orig, keep, cap);
+    const primarySlice = res.positive || res.negative;
+    if (primarySlice) {
+      const replaced = await editorBridgeRef.current?.replaceNodeGeometryFromGlb(nodeId, primarySlice.glb_base64);
+      if (replaced?.tree) {
+        setHierarchyTree(replaced.tree);
+        setEditHistory((h) => pushEditAction(h, {
+          type: 'replace_geometry',
+          nodeId,
+          prevGeoKey: replaced.prevGeoKey,
+          nextGeoKey: replaced.nextGeoKey,
+        }));
+      }
+    }
+    if (keep === 'both' && res.negative) {
+      const parentId = node?.parentId ?? null;
+      const tree2 = await editorBridgeRef.current?.addSubassemblyGlb(parentId, res.negative.glb_base64);
+      if (tree2) setHierarchyTree(tree2);
+    }
+  }, [findTreeNode, hierarchyTree]);
+
+  const handleExtrudeFaces = useCallback(async (nodeId: string, faceIndices: number[], distance: number) => {
+    const glb = await editorBridgeRef.current?.exportNodeGlbBase64(nodeId);
+    if (!glb) throw new Error('Select a valid mesh component.');
+    const res = await modelingApi.extrudeFaces(glb, faceIndices, distance);
+    const replaced = await editorBridgeRef.current?.replaceNodeGeometryFromGlb(nodeId, res.glb_base64);
+    if (replaced?.tree) {
+      setHierarchyTree(replaced.tree);
+      setEditHistory((h) => pushEditAction(h, {
+        type: 'replace_geometry',
+        nodeId,
+        prevGeoKey: replaced.prevGeoKey,
+        nextGeoKey: replaced.nextGeoKey,
+      }));
+    }
+  }, []);
+
+  const handleInsetFaces = useCallback(async (nodeId: string, faceIndices: number[], distance: number) => {
+    const glb = await editorBridgeRef.current?.exportNodeGlbBase64(nodeId);
+    if (!glb) throw new Error('Select a valid mesh component.');
+    const res = await modelingApi.insetFaces(glb, faceIndices, distance);
+    const replaced = await editorBridgeRef.current?.replaceNodeGeometryFromGlb(nodeId, res.glb_base64);
+    if (replaced?.tree) {
+      setHierarchyTree(replaced.tree);
+      setEditHistory((h) => pushEditAction(h, {
+        type: 'replace_geometry',
+        nodeId,
+        prevGeoKey: replaced.prevGeoKey,
+        nextGeoKey: replaced.nextGeoKey,
+      }));
+    }
+  }, []);
+
+  const handleBevelEdges = useCallback(async (nodeId: string, width: number, segments: number) => {
+    const glb = await editorBridgeRef.current?.exportNodeGlbBase64(nodeId);
+    if (!glb) throw new Error('Select a valid mesh component.');
+    const res = await modelingApi.bevelEdges(glb, width, segments);
+    const replaced = await editorBridgeRef.current?.replaceNodeGeometryFromGlb(nodeId, res.glb_base64);
+    if (replaced?.tree) {
+      setHierarchyTree(replaced.tree);
+      setEditHistory((h) => pushEditAction(h, {
+        type: 'replace_geometry',
+        nodeId,
+        prevGeoKey: replaced.prevGeoKey,
+        nextGeoKey: replaced.nextGeoKey,
+      }));
+    }
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const { state, action } = stepUndo(editHistory);
+    if (!action) return;
+    setEditHistory(state);
+    if (action.type === 'transform') {
+      editorBridgeRef.current?.setNodeTransform(action.nodeId, action.prev);
+      const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'material') {
+      editorBridgeRef.current?.setNodeMaterial(action.nodeId, action.prev, action.applyToSubtree);
+      const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'visibility') {
+      setHiddenNodeIds((prev) => ({ ...prev, [action.nodeId]: action.prevHidden }));
+    } else if (action.type === 'remove_node') {
+      const snap = editorBridgeRef.current?.restoreNode(action.node.id);
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'replace_geometry') {
+      const snap = editorBridgeRef.current?.restoreGeometrySnapshot(action.nodeId, action.prevGeoKey);
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'add_node') {
+      const target = findTreeNode(hierarchyTree, action.nodeName) || findTreeNode(hierarchyTree, action.nodeId);
+      if (target) {
+        const snap = editorBridgeRef.current?.removeNode(target.id);
+        if (snap) setHierarchyTree(snap);
+        if (selectedNodeId === target.id) setSelectedNodeId(null);
+      }
+    }
+  }, [editHistory, findTreeNode, hierarchyTree, selectedNodeId]);
+
+  const handleRedo = useCallback(() => {
+    const { state, action } = stepRedo(editHistory);
+    if (!action) return;
+    setEditHistory(state);
+    if (action.type === 'transform') {
+      editorBridgeRef.current?.setNodeTransform(action.nodeId, action.next);
+      const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'material') {
+      editorBridgeRef.current?.setNodeMaterial(action.nodeId, action.next, action.applyToSubtree);
+      const snap = editorBridgeRef.current?.getLiveHierarchyTree();
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'visibility') {
+      setHiddenNodeIds((prev) => ({ ...prev, [action.nodeId]: action.nextHidden }));
+    } else if (action.type === 'remove_node') {
+      const snap = editorBridgeRef.current?.removeNode(action.node.id);
+      if (snap) setHierarchyTree(snap);
+      if (selectedNodeId === action.node.id) setSelectedNodeId(null);
+    } else if (action.type === 'replace_geometry') {
+      const snap = editorBridgeRef.current?.restoreGeometrySnapshot(action.nodeId, action.nextGeoKey);
+      if (snap) setHierarchyTree(snap);
+    } else if (action.type === 'add_node') {
+      const snap = editorBridgeRef.current?.restoreNode(action.nodeId) || editorBridgeRef.current?.restoreNode(action.nodeName);
+      if (snap) setHierarchyTree(snap);
+    }
+  }, [editHistory, selectedNodeId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
 
   // 3D Viewport Annotations & Caliper Measurement State
   const [annotations, setAnnotations] = useState<ModelAnnotation[]>([]);
@@ -490,6 +798,15 @@ export const App: React.FC = () => {
                     isZenMode={isZenMode}
                     onToggleZenMode={() => setIsZenMode(!isZenMode)}
                     onAssetProcessed={handleAssetProcessed}
+                    onHierarchyChange={handleHierarchyChange}
+                    selectedNodeId={selectedNodeId}
+                    onSelectNode={setSelectedNodeId}
+                    hiddenNodeIds={hiddenNodeIds}
+                    onNodeTransformCommit={handleNodeTransformCommit}
+                    editorBridgeRef={editorBridgeRef}
+                    subSelection={subSelection}
+                    onSubSelectionChange={setSubSelection}
+                    snapConfig={snapConfig}
                     className="w-full h-full"
                   />
 
@@ -551,6 +868,30 @@ export const App: React.FC = () => {
                   }}
                   onCaptureSnapshot={() => setIsRenderStudioOpen(true)}
                   onCollapse={() => setIsInspectorOpen(false)}
+                  hierarchyTree={hierarchyTree}
+                  selectedNodeId={selectedNodeId}
+                  onSelectNode={setSelectedNodeId}
+                  hiddenNodeIds={hiddenNodeIds}
+                  onToggleNodeVisibility={handleToggleNodeVisibility}
+                  onUpdateNodeTransform={handleUpdateNodeTransform}
+                  onUpdateNodeMaterial={handleUpdateNodeMaterial}
+                  onAddSubassembly={handleAddSubassembly}
+                  onRemoveNode={handleRemoveNode}
+                  canUndo={editHistory.past.length > 0}
+                  canRedo={editHistory.future.length > 0}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  subSelection={subSelection}
+                  onSubSelectionChange={setSubSelection}
+                  snapConfig={snapConfig}
+                  onSnapConfigChange={setSnapConfig}
+                  onDuplicateNode={handleDuplicateNode}
+                  onMirrorNode={handleMirrorNode}
+                  onBooleanOp={handleBooleanOp}
+                  onSliceNode={handleSliceNode}
+                  onExtrudeFaces={handleExtrudeFaces}
+                  onInsetFaces={handleInsetFaces}
+                  onBevelEdges={handleBevelEdges}
                 />
               </div>
             </div>

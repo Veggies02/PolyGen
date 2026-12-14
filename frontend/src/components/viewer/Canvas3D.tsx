@@ -54,7 +54,13 @@ import type {
   MeshProcessingCapabilities,
   MeshProcessResponse,
   TextureStyleInfo,
+  SceneHierarchyNode,
+  MaterialEditProps,
+  SceneEditorBridge,
 } from '../../types';
+import type { SnapConfig, SubElementSelection } from '../../modeling/modelingTypes';
+import { toggleEdgeSelection, toggleIndexSelection } from '../../modeling/meshSelection';
+import { exportObjectToGlbBase64 } from '../../modeling/modelingOperations';
 
 function createProceduralMatcapTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -238,6 +244,15 @@ interface Canvas3DProps {
   isZenMode?: boolean;
   onToggleZenMode?: () => void;
   onAssetProcessed?: (newAsset: Asset, newModelUrl: string) => void;
+  onHierarchyChange?: (tree: SceneHierarchyNode | null) => void;
+  selectedNodeId?: string | null;
+  onSelectNode?: (nodeId: string | null) => void;
+  hiddenNodeIds?: Record<string, boolean>;
+  onNodeTransformCommit?: (nodeId: string, prev: TransformData, next: TransformData) => void;
+  editorBridgeRef?: React.MutableRefObject<SceneEditorBridge | null>;
+  subSelection?: SubElementSelection;
+  onSubSelectionChange?: (next: SubElementSelection) => void;
+  snapConfig?: SnapConfig;
 }
 
 export const Canvas3D: React.FC<Canvas3DProps> = ({
@@ -260,6 +275,15 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
   isZenMode = false,
   onToggleZenMode,
   onAssetProcessed,
+  onHierarchyChange,
+  selectedNodeId = null,
+  onSelectNode,
+  hiddenNodeIds = {},
+  onNodeTransformCommit,
+  editorBridgeRef,
+  subSelection,
+  onSubSelectionChange,
+  snapConfig,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const gizmoCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -285,6 +309,20 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
   const boxHelperRef = useRef<THREE.BoxHelper | null>(null);
   const uvCanvasRef = useRef<HTMLCanvasElement>(null);
   const firstMeshRef = useRef<THREE.Mesh | null>(null);
+  const nodeMapRef = useRef<Map<string, THREE.Object3D>>(new Map());
+  const removedNodeCacheRef = useRef<Map<string, { parent: THREE.Object3D; obj: THREE.Object3D; index: number }>>(new Map());
+  const geometrySnapshotCacheRef = useRef<Map<string, THREE.BufferGeometry>>(new Map());
+  const subSelectionRef = useRef<SubElementSelection | undefined>(subSelection);
+  subSelectionRef.current = subSelection;
+  const onSubSelectionChangeRef = useRef(onSubSelectionChange);
+  onSubSelectionChangeRef.current = onSubSelectionChange;
+  const selectedNodeIdRef = useRef<string | null>(selectedNodeId);
+  selectedNodeIdRef.current = selectedNodeId;
+  const onSelectNodeRef = useRef(onSelectNode);
+  onSelectNodeRef.current = onSelectNode;
+  const onNodeTransformCommitRef = useRef(onNodeTransformCommit);
+  onNodeTransformCommitRef.current = onNodeTransformCommit;
+  const dragStartTransformRef = useRef<{ nodeId: string; transform: TransformData } | null>(null);
   const onTransformChangeRef = useRef(onTransformChange);
   onTransformChangeRef.current = onTransformChange;
 
@@ -570,16 +608,39 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       if (controlsRef.current) {
         controlsRef.current.enabled = !event.value;
       }
+      const attached = transformControls.object;
+      if (!attached) return;
+      const nid = (attached.userData?.hierarchyNodeId as string | undefined) || '__root__';
+      const readTf = (o: THREE.Object3D): TransformData => ({
+        position: [Number(o.position.x.toFixed(3)), Number(o.position.y.toFixed(3)), Number(o.position.z.toFixed(3))],
+        rotation: [
+          Number(THREE.MathUtils.radToDeg(o.rotation.x).toFixed(1)),
+          Number(THREE.MathUtils.radToDeg(o.rotation.y).toFixed(1)),
+          Number(THREE.MathUtils.radToDeg(o.rotation.z).toFixed(1)),
+        ],
+        scale: [Number(o.scale.x.toFixed(3)), Number(o.scale.y.toFixed(3)), Number(o.scale.z.toFixed(3))],
+      });
+      if (event.value) {
+        dragStartTransformRef.current = { nodeId: nid, transform: readTf(attached) };
+      } else if (dragStartTransformRef.current && dragStartTransformRef.current.nodeId === nid) {
+        const prev = dragStartTransformRef.current.transform;
+        const next = readTf(attached);
+        dragStartTransformRef.current = null;
+        if (JSON.stringify(prev) !== JSON.stringify(next) && nid !== '__root__') {
+          onNodeTransformCommitRef.current?.(nid, prev, next);
+        }
+      }
     });
 
     transformControls.addEventListener('change', () => {
       if (boxHelperRef.current) {
         boxHelperRef.current.update();
       }
-      if (modelGroupRef.current) {
-        const p = modelGroupRef.current.position;
-        const r = modelGroupRef.current.rotation;
-        const s = modelGroupRef.current.scale;
+      const targetObj = transformControls.object || modelGroupRef.current;
+      if (targetObj) {
+        const p = targetObj.position;
+        const r = targetObj.rotation;
+        const s = targetObj.scale;
         onTransformChangeRef.current?.({
           position: [Number(p.x.toFixed(2)), Number(p.y.toFixed(2)), Number(p.z.toFixed(2))],
           rotation: [
@@ -864,20 +925,23 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     if (!transformControlsRef.current || !modelGroupRef.current) return;
     const tc = transformControlsRef.current;
     tc.setSpace(coordSystem === 'Global' ? 'world' : 'local');
+    tc.setTranslationSnap(snapConfig?.enabled && snapConfig.gridSnap ? snapConfig.increment : null);
+    const selectedObj = selectedNodeId ? nodeMapRef.current.get(selectedNodeId) : undefined;
+    const attachTarget = selectedObj || modelGroupRef.current;
 
     if (activeTool === 'move') {
-      tc.attach(modelGroupRef.current);
+      tc.attach(attachTarget);
       tc.setMode('translate');
     } else if (activeTool === 'rotate') {
-      tc.attach(modelGroupRef.current);
+      tc.attach(attachTarget);
       tc.setMode('rotate');
     } else if (activeTool === 'scale') {
-      tc.attach(modelGroupRef.current);
+      tc.attach(attachTarget);
       tc.setMode('scale');
     } else {
       tc.detach();
     }
-  }, [activeTool, coordSystem]);
+  }, [activeTool, coordSystem, selectedNodeId, loadedMeshRevision, snapConfig]);
 
   // Camera Projection Switcher: Perspective (3D depth) vs Orthographic (CAD isometric)
   useEffect(() => {
@@ -954,13 +1018,15 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     });
   }, [options.clipping]);
 
-  // Raycast Click Handler for Surface Measurement and 3D Annotation Pins
+  // Raycast Click Handler for Viewport Selection, Measurement & 3D Annotation Pins
   const handleRaycastClick = useCallback((e: PointerEvent) => {
     if (!containerRef.current || !modelGroupRef.current) return;
     const cam = activeCameraRef.current || cameraRef.current;
     if (!cam) return;
 
-    if (activeToolRef.current !== 'measure' && activeToolRef.current !== 'annotate') return;
+    const tool = activeToolRef.current;
+    const isSelectOrTransform = tool === 'select' || tool === 'move' || tool === 'rotate' || tool === 'scale';
+    if (!isSelectOrTransform && tool !== 'measure' && tool !== 'annotate') return;
 
     const rect = containerRef.current.getBoundingClientRect();
     const mouse = new THREE.Vector2(
@@ -971,6 +1037,78 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(mouse, cam);
     const intersects = raycaster.intersectObjects(modelGroupRef.current.children, true);
+
+    if (isSelectOrTransform) {
+      if (transformControlsRef.current?.dragging) return;
+      if (intersects.length === 0) {
+        if (tool === 'select') onSelectNodeRef.current?.(null);
+        return;
+      }
+      const hit = intersects[0];
+      let cur: THREE.Object3D | null = hit.object;
+      while (cur && !cur.userData?.hierarchyNodeId) {
+        cur = cur.parent;
+      }
+      const hitNodeId = (cur?.userData?.hierarchyNodeId as string | undefined) || null;
+      if (hitNodeId) {
+        onSelectNodeRef.current?.(hitNodeId);
+      }
+
+      // Face / Edge / Vertex sub-element selection (GEM-08)
+      const curSub = subSelectionRef.current;
+      if (curSub && curSub.mode !== 'object' && hitNodeId && (hit.object as THREE.Mesh).isMesh && hit.faceIndex != null) {
+        const mesh = hit.object as THREE.Mesh;
+        const posAttr = mesh.geometry?.attributes?.position;
+        const idxAttr = mesh.geometry?.index;
+        const multi = e.shiftKey;
+        if (curSub.mode === 'face') {
+          onSubSelectionChangeRef.current?.({
+            ...curSub,
+            nodeId: hitNodeId,
+            faceIndices: toggleIndexSelection(curSub.nodeId === hitNodeId ? curSub.faceIndices : [], hit.faceIndex, multi),
+          });
+        } else if (posAttr && hit.face) {
+          const triVerts = [hit.face.a, hit.face.b, hit.face.c];
+          const localHit = mesh.worldToLocal(hit.point.clone());
+          let nearestV = triVerts[0];
+          let minD = Infinity;
+          for (const vi of triVerts) {
+            const vx = posAttr.getX(vi), vy = posAttr.getY(vi), vz = posAttr.getZ(vi);
+            const d = Math.hypot(vx - localHit.x, vy - localHit.y, vz - localHit.z);
+            if (d < minD) { minD = d; nearestV = vi; }
+          }
+          if (curSub.mode === 'vertex') {
+            onSubSelectionChangeRef.current?.({
+              ...curSub,
+              nodeId: hitNodeId,
+              vertexIndices: toggleIndexSelection(curSub.nodeId === hitNodeId ? curSub.vertexIndices : [], nearestV, multi),
+            });
+          } else if (curSub.mode === 'edge') {
+            const edges: Array<[number, number]> = [
+              [triVerts[0], triVerts[1]],
+              [triVerts[1], triVerts[2]],
+              [triVerts[2], triVerts[0]],
+            ];
+            let bestEdge = edges[0];
+            let bestEdgeD = Infinity;
+            for (const [ea, eb] of edges) {
+              const mx = (posAttr.getX(ea) + posAttr.getX(eb)) * 0.5;
+              const my = (posAttr.getY(ea) + posAttr.getY(eb)) * 0.5;
+              const mz = (posAttr.getZ(ea) + posAttr.getZ(eb)) * 0.5;
+              const d = Math.hypot(mx - localHit.x, my - localHit.y, mz - localHit.z);
+              if (d < bestEdgeD) { bestEdgeD = d; bestEdge = [ea, eb]; }
+            }
+            void idxAttr;
+            onSubSelectionChangeRef.current?.({
+              ...curSub,
+              nodeId: hitNodeId,
+              edgePairs: toggleEdgeSelection(curSub.nodeId === hitNodeId ? curSub.edgePairs : [], bestEdge, multi),
+            });
+          }
+        }
+      }
+      return;
+    }
 
     if (intersects.length === 0) return;
     const hitPoint = intersects[0].point.clone();
@@ -1347,19 +1485,46 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       }
     } else if (format === 'glb') {
       try {
+        // Temporarily clear selection emissive tint before GLTFExporter serializes materials
+        const restored: Array<{ mat: THREE.MeshStandardMaterial; hex: number; intensity: number }> = [];
+        target.traverse((child) => {
+          if ((child as THREE.Mesh).isMesh) {
+            const mats = Array.isArray((child as THREE.Mesh).material)
+              ? ((child as THREE.Mesh).material as THREE.Material[])
+              : [(child as THREE.Mesh).material];
+            mats.forEach((m) => {
+              if (m && 'emissive' in m) {
+                const sm = m as THREE.MeshStandardMaterial;
+                if (sm.userData.__origEmissiveHex !== undefined) {
+                  restored.push({ mat: sm, hex: sm.emissive.getHex(), intensity: sm.emissiveIntensity });
+                  sm.emissive.setHex(sm.userData.__origEmissiveHex);
+                  sm.emissiveIntensity = sm.userData.__origEmissiveIntensity ?? 1.0;
+                }
+              }
+            });
+          }
+        });
         const exporter = new GLTFExporter();
         exporter.parse(
           target,
           (gltf) => {
+            restored.forEach(({ mat, hex, intensity }) => {
+              mat.emissive.setHex(hex);
+              mat.emissiveIntensity = intensity;
+            });
             const blob = new Blob([gltf as ArrayBuffer], { type: 'application/octet-stream' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${baseName}_live.glb`;
+            a.download = `${baseName}_edited.glb`;
             a.click();
             URL.revokeObjectURL(url);
           },
           (error) => {
+            restored.forEach(({ mat, hex, intensity }) => {
+              mat.emissive.setHex(hex);
+              mat.emissiveIntensity = intensity;
+            });
             console.error('GLB Export error:', error);
           },
           { binary: true }
@@ -1834,6 +1999,291 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
 
         group.add(object);
 
+        // Build hierarchical assembly tree from glTF scene nodes
+        nodeMapRef.current.clear();
+        removedNodeCacheRef.current.clear();
+        const buildHierarchySnapshot = (rootContainer: THREE.Object3D): SceneHierarchyNode | null => {
+          const rootTarget = rootContainer.children.length === 1 ? rootContainer.children[0] : rootContainer;
+          if (!rootTarget) return null;
+          rootTarget.updateMatrixWorld(true);
+          let nodeCounter = 0;
+          const walk = (obj: THREE.Object3D, parentId: string | null): SceneHierarchyNode => {
+            const existingId = obj.userData?.hierarchyNodeId as string | undefined;
+            const nodeId = existingId || (obj.name ? `${obj.name}__${nodeCounter++}` : `node_${nodeCounter++}`);
+            obj.userData.hierarchyNodeId = nodeId;
+            nodeMapRef.current.set(nodeId, obj);
+            const box = new THREE.Box3().setFromObject(obj);
+            const sz = box.isEmpty() ? new THREE.Vector3(0, 0, 0) : box.getSize(new THREE.Vector3());
+            const isMesh = (obj as THREE.Mesh).isMesh;
+            let matName: string | undefined;
+            let materialProps: MaterialEditProps | undefined;
+            if (isMesh) {
+              const m = (obj as THREE.Mesh).material;
+              const firstMat = (Array.isArray(m) ? m[0] : m) as THREE.MeshStandardMaterial | undefined;
+              matName = firstMat?.name || 'PBRMaterial';
+              if (firstMat && 'color' in firstMat) {
+                materialProps = {
+                  colorHex: `#${firstMat.color.getHexString()}`,
+                  metallic: Number((firstMat.metalness ?? 0.1).toFixed(2)),
+                  roughness: Number((firstMat.roughness ?? 0.65).toFixed(2)),
+                  opacity: Number((firstMat.opacity ?? 1.0).toFixed(2)),
+                  transparent: Boolean(firstMat.transparent),
+                };
+              }
+            }
+            const children = obj.children.map((c) => walk(c, nodeId));
+            return {
+              id: nodeId,
+              name: obj.name || (isMesh ? 'Component' : 'Assembly'),
+              nodeType: isMesh && children.length === 0 ? 'component' : 'assembly',
+              parentId,
+              visible: obj.visible,
+              materialName: matName,
+              materialProps,
+              dimensions: [
+                Number(sz.x.toFixed(3)),
+                Number(sz.y.toFixed(3)),
+                Number(sz.z.toFixed(3)),
+              ],
+              position: [
+                Number(obj.position.x.toFixed(3)),
+                Number(obj.position.y.toFixed(3)),
+                Number(obj.position.z.toFixed(3)),
+              ],
+              rotation: [
+                Number(THREE.MathUtils.radToDeg(obj.rotation.x).toFixed(1)),
+                Number(THREE.MathUtils.radToDeg(obj.rotation.y).toFixed(1)),
+                Number(THREE.MathUtils.radToDeg(obj.rotation.z).toFixed(1)),
+              ],
+              scale: [
+                Number(obj.scale.x.toFixed(3)),
+                Number(obj.scale.y.toFixed(3)),
+                Number(obj.scale.z.toFixed(3)),
+              ],
+              children,
+            };
+          };
+          return walk(rootTarget, null);
+        };
+
+        if (onHierarchyChange) {
+          onHierarchyChange(buildHierarchySnapshot(object));
+        }
+
+        if (editorBridgeRef) {
+          editorBridgeRef.current = {
+            setNodeTransform: (nodeId: string, tf: TransformData) => {
+              const obj = nodeMapRef.current.get(nodeId);
+              if (!obj) return;
+              obj.position.set(tf.position[0], tf.position[1], tf.position[2]);
+              obj.rotation.set(
+                THREE.MathUtils.degToRad(tf.rotation[0]),
+                THREE.MathUtils.degToRad(tf.rotation[1]),
+                THREE.MathUtils.degToRad(tf.rotation[2])
+              );
+              obj.scale.set(
+                Math.max(0.01, tf.scale[0]),
+                Math.max(0.01, tf.scale[1]),
+                Math.max(0.01, tf.scale[2])
+              );
+              obj.updateMatrixWorld(true);
+            },
+            setNodeMaterial: (nodeId: string, matProps: MaterialEditProps, applyToSubtree = false) => {
+              const obj = nodeMapRef.current.get(nodeId);
+              if (!obj) return;
+              const applyMeshMat = (target: THREE.Object3D) => {
+                if ((target as THREE.Mesh).isMesh) {
+                  const mesh = target as THREE.Mesh;
+                  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+                  const cloned = mats.map((m) => {
+                    const sm = (m.userData?.__gem07Cloned ? m : m.clone()) as THREE.MeshStandardMaterial;
+                    sm.userData.__gem07Cloned = true;
+                    if ('color' in sm) sm.color.set(matProps.colorHex);
+                    if ('metalness' in sm) sm.metalness = matProps.metallic;
+                    if ('roughness' in sm) sm.roughness = matProps.roughness;
+                    sm.opacity = matProps.opacity;
+                    sm.transparent = matProps.transparent || matProps.opacity < 0.99;
+                    sm.needsUpdate = true;
+                    return sm;
+                  });
+                  mesh.material = Array.isArray(mesh.material) ? cloned : cloned[0];
+                }
+              };
+              if (applyToSubtree) {
+                obj.traverse(applyMeshMat);
+              } else {
+                applyMeshMat(obj);
+              }
+            },
+            addSubassemblyGlb: async (parentId: string | null, glbBase64: string) => {
+              if (!modelGroupRef.current) return null;
+              const binStr = atob(glbBase64);
+              const bytes = new Uint8Array(binStr.length);
+              for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+              const subLoader = new GLTFLoader();
+              const gltf = await new Promise<any>((resolve, reject) => {
+                subLoader.parse(bytes.buffer, '', resolve, reject);
+              });
+              const parentObj = (parentId && nodeMapRef.current.get(parentId)) || object.children[0] || object;
+              const addedRoot = gltf.scene.children.length === 1 ? gltf.scene.children[0] : gltf.scene;
+              addedRoot.traverse((child: THREE.Object3D) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  (child as THREE.Mesh).castShadow = true;
+                  (child as THREE.Mesh).receiveShadow = true;
+                }
+              });
+              parentObj.add(addedRoot);
+              return buildHierarchySnapshot(object);
+            },
+            removeNode: (nodeId: string) => {
+              const obj = nodeMapRef.current.get(nodeId);
+              if (!obj || !obj.parent || obj === object || obj === object.children[0]) return null;
+              const parent = obj.parent;
+              const index = parent.children.indexOf(obj);
+              if (transformControlsRef.current?.object === obj) {
+                transformControlsRef.current.detach();
+              }
+              removedNodeCacheRef.current.set(nodeId, { parent, obj, index });
+              parent.remove(obj);
+              return buildHierarchySnapshot(object);
+            },
+            restoreNode: (nodeId: string) => {
+              const cached = removedNodeCacheRef.current.get(nodeId);
+              if (!cached) return null;
+              const { parent, obj, index } = cached;
+              parent.add(obj);
+              const curIdx = parent.children.indexOf(obj);
+              if (curIdx !== -1 && index >= 0 && index < parent.children.length) {
+                parent.children.splice(curIdx, 1);
+                parent.children.splice(index, 0, obj);
+              }
+              return buildHierarchySnapshot(object);
+            },
+            getLiveHierarchyTree: () => buildHierarchySnapshot(object),
+            duplicateNode: (nodeId: string, offset: [number, number, number] = [0.35, 0.0, 0.0]) => {
+              const src = nodeMapRef.current.get(nodeId);
+              if (!src || !src.parent || src === object) return null;
+              const dup = src.clone(true);
+              let dupIdx = 0;
+              dup.traverse((child: THREE.Object3D) => {
+                delete child.userData.hierarchyNodeId;
+                child.name = `${child.name || 'part'}_copy_${++dupIdx}`;
+                if ((child as THREE.Mesh).isMesh) {
+                  const m = child as THREE.Mesh;
+                  m.geometry = m.geometry.clone();
+                  m.material = Array.isArray(m.material) ? m.material.map((mm) => mm.clone()) : m.material.clone();
+                }
+              });
+              dup.position.set(
+                src.position.x + offset[0],
+                src.position.y + offset[1],
+                src.position.z + offset[2]
+              );
+              src.parent.add(dup);
+              return buildHierarchySnapshot(object);
+            },
+            mirrorNode: (nodeId: string, axis: 'x' | 'y' | 'z', space: 'local' | 'world') => {
+              const src = nodeMapRef.current.get(nodeId);
+              if (!src) return null;
+              const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+              if (space === 'world') {
+                const wp = new THREE.Vector3();
+                src.getWorldPosition(wp);
+                wp.setComponent(axisIdx, -wp.getComponent(axisIdx));
+                if (src.parent) {
+                  src.parent.worldToLocal(wp);
+                  src.position.copy(wp);
+                }
+              } else {
+                src.position.setComponent(axisIdx, -src.position.getComponent(axisIdx));
+              }
+              src.traverse((child: THREE.Object3D) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  const mesh = child as THREE.Mesh;
+                  const geo = mesh.geometry.clone();
+                  const pos = geo.attributes.position;
+                  if (pos) {
+                    for (let i = 0; i < pos.count; i++) {
+                      if (axis === 'x') pos.setX(i, -pos.getX(i));
+                      if (axis === 'y') pos.setY(i, -pos.getY(i));
+                      if (axis === 'z') pos.setZ(i, -pos.getZ(i));
+                    }
+                    pos.needsUpdate = true;
+                  }
+                  const idx = geo.index;
+                  if (idx) {
+                    for (let i = 0; i < idx.count; i += 3) {
+                      const b = idx.getX(i + 1);
+                      const c = idx.getX(i + 2);
+                      idx.setX(i + 1, c);
+                      idx.setX(i + 2, b);
+                    }
+                    idx.needsUpdate = true;
+                  } else if (pos) {
+                    for (let i = 0; i < pos.count; i += 3) {
+                      const bx = pos.getX(i + 1), by = pos.getY(i + 1), bz = pos.getZ(i + 1);
+                      pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2));
+                      pos.setXYZ(i + 2, bx, by, bz);
+                    }
+                    pos.needsUpdate = true;
+                  }
+                  geo.computeVertexNormals();
+                  geo.computeBoundingBox();
+                  geo.computeBoundingSphere();
+                  mesh.geometry = geo;
+                }
+              });
+              src.updateMatrixWorld(true);
+              return buildHierarchySnapshot(object);
+            },
+            exportNodeGlbBase64: async (nodeId: string) => {
+              const target = nodeMapRef.current.get(nodeId);
+              if (!target) return null;
+              return exportObjectToGlbBase64(target);
+            },
+            replaceNodeGeometryFromGlb: async (nodeId: string, glbBase64: string) => {
+              const target = nodeMapRef.current.get(nodeId);
+              if (!target || !(target as THREE.Mesh).isMesh) {
+                return { tree: null, prevGeoKey: '', nextGeoKey: '' };
+              }
+              const mesh = target as THREE.Mesh;
+              const prevGeoKey = `geo_${nodeId}_prev_${Date.now()}`;
+              const nextGeoKey = `geo_${nodeId}_next_${Date.now()}`;
+              geometrySnapshotCacheRef.current.set(prevGeoKey, mesh.geometry.clone());
+
+              const binStr = atob(glbBase64);
+              const bytes = new Uint8Array(binStr.length);
+              for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+              const gltf = await new Promise<any>((resolve, reject) => {
+                new GLTFLoader().parse(bytes.buffer, '', resolve, reject);
+              });
+              let newGeo: THREE.BufferGeometry | null = null;
+              gltf.scene.traverse((c: THREE.Object3D) => {
+                if (!newGeo && (c as THREE.Mesh).isMesh) {
+                  newGeo = (c as THREE.Mesh).geometry.clone();
+                }
+              });
+              if (newGeo) {
+                geometrySnapshotCacheRef.current.set(nextGeoKey, newGeo);
+                mesh.geometry = newGeo;
+                // Reset world-baked transform if result is already in target's world coordinates
+                mesh.position.set(0, 0, 0);
+                mesh.rotation.set(0, 0, 0);
+                mesh.scale.set(1, 1, 1);
+                mesh.updateMatrixWorld(true);
+              }
+              return { tree: buildHierarchySnapshot(object), prevGeoKey, nextGeoKey };
+            },
+            restoreGeometrySnapshot: (nodeId: string, geoKey: string) => {
+              const target = nodeMapRef.current.get(nodeId);
+              const geo = geometrySnapshotCacheRef.current.get(geoKey);
+              if (!target || !(target as THREE.Mesh).isMesh || !geo) return null;
+              (target as THREE.Mesh).geometry = geo.clone();
+              return buildHierarchySnapshot(object);
+            },
+          };
+        }
+
         if (cameraRef.current && controlsRef.current) {
           const maxDim = Math.max(size.x, size.y, size.z, 1.0);
           const fov = cameraRef.current.fov * (Math.PI / 180);
@@ -1912,6 +2362,47 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
       }
     );
   }, [modelUrl, activeModelUrl, importedModelUrl]);
+
+  // Apply assembly/component visibility and selection highlight
+  useEffect(() => {
+    const group = modelGroupRef.current;
+    if (!group) return;
+
+    const applyWalk = (obj: THREE.Object3D, parentVisible: boolean, inSelectedSubtree: boolean) => {
+      const nid = obj.userData?.hierarchyNodeId as string | undefined;
+      const isHidden = nid ? Boolean(hiddenNodeIds[nid]) : false;
+      const effectiveVisible = parentVisible && !isHidden;
+      obj.visible = effectiveVisible;
+
+      const isSelected = Boolean(selectedNodeId && nid === selectedNodeId);
+      const subtreeSelected = inSelectedSubtree || isSelected;
+
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((mat) => {
+          if (mat && 'emissive' in mat) {
+            const stdMat = mat as THREE.MeshStandardMaterial;
+            if (stdMat.userData.__origEmissiveHex === undefined) {
+              stdMat.userData.__origEmissiveHex = stdMat.emissive.getHex();
+              stdMat.userData.__origEmissiveIntensity = stdMat.emissiveIntensity ?? 1.0;
+            }
+            if (subtreeSelected) {
+              stdMat.emissive.setHex(0x0ea5e9);
+              stdMat.emissiveIntensity = 0.55;
+            } else {
+              stdMat.emissive.setHex(stdMat.userData.__origEmissiveHex);
+              stdMat.emissiveIntensity = stdMat.userData.__origEmissiveIntensity;
+            }
+          }
+        });
+      }
+
+      obj.children.forEach((child) => applyWalk(child, effectiveVisible, subtreeSelected));
+    };
+
+    group.children.forEach((rootObj) => applyWalk(rootObj, true, false));
+  }, [selectedNodeId, hiddenNodeIds, loadedMeshRevision]);
 
   // Handle Mesh Processing & Texturing (Milestones 6 & 7A)
   const handleProcessMesh = async () => {

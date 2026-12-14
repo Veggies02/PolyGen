@@ -1,5 +1,23 @@
 import React, { useState } from 'react';
-import type { Asset, ViewerOptions, TransformData, ModelAnnotation, MeasurementData } from '../../types';
+import type {
+  Asset,
+  ViewerOptions,
+  TransformData,
+  ModelAnnotation,
+  MeasurementData,
+  SceneHierarchyNode,
+  MaterialEditProps,
+  SubassemblyCatalogItem,
+} from '../../types';
+import type {
+  BooleanOpType,
+  MeasurementUnit,
+  SelectionMode,
+  SliceKeepMode,
+  SnapConfig,
+  SubElementSelection,
+} from '../../modeling/modelingTypes';
+import { convertMetersToUnit } from '../../modeling/meshSelection';
 import { api } from '../../api/client';
 import { formatFileSizeKB } from '../../utils/format';
 import { CollapsibleSection } from '../common/CollapsibleSection';
@@ -24,6 +42,13 @@ import {
   MapPin,
   Crosshair,
   Eye,
+  EyeOff,
+  ChevronRight,
+  ChevronDown,
+  FolderTree,
+  Undo2,
+  Redo2,
+  Plus,
   Printer,
   CheckCircle2,
   AlertTriangle,
@@ -59,6 +84,34 @@ interface ModelInspectorProps {
   measurementData?: MeasurementData | null;
   onResetMeasurement?: () => void;
   onCollapse?: () => void;
+  hierarchyTree?: SceneHierarchyNode | null;
+  selectedNodeId?: string | null;
+  onSelectNode?: (nodeId: string | null) => void;
+  hiddenNodeIds?: Record<string, boolean>;
+  onToggleNodeVisibility?: (nodeId: string) => void;
+  onUpdateNodeTransform?: (nodeId: string, next: TransformData) => void;
+  onUpdateNodeMaterial?: (nodeId: string, next: MaterialEditProps, applyToSubtree?: boolean) => void;
+  onAddSubassembly?: (payload: {
+    builder_name: string;
+    parentId: string | null;
+    position: [number, number, number];
+  }) => Promise<void>;
+  onRemoveNode?: (nodeId: string) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  subSelection?: SubElementSelection;
+  onSubSelectionChange?: (next: SubElementSelection) => void;
+  snapConfig?: SnapConfig;
+  onSnapConfigChange?: (next: SnapConfig) => void;
+  onDuplicateNode?: (nodeId: string) => void;
+  onMirrorNode?: (nodeId: string, axis: 'x' | 'y' | 'z', space: 'local' | 'world') => void;
+  onBooleanOp?: (nodeAId: string, nodeBId: string, op: BooleanOpType) => Promise<void>;
+  onSliceNode?: (nodeId: string, axis: 'x' | 'y' | 'z', keep: SliceKeepMode, cap: boolean) => Promise<void>;
+  onExtrudeFaces?: (nodeId: string, faceIndices: number[], distance: number) => Promise<void>;
+  onInsetFaces?: (nodeId: string, faceIndices: number[], distance: number) => Promise<void>;
+  onBevelEdges?: (nodeId: string, width: number, segments: number) => Promise<void>;
 }
 
 export const ModelInspector: React.FC<ModelInspectorProps> = ({ 
@@ -77,9 +130,83 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
   onFocusAnnotation,
   measurementData,
   onResetMeasurement,
-  onCollapse
+  onCollapse,
+  hierarchyTree = null,
+  selectedNodeId = null,
+  onSelectNode,
+  hiddenNodeIds = {},
+  onToggleNodeVisibility,
+  onUpdateNodeTransform,
+  onUpdateNodeMaterial,
+  onAddSubassembly,
+  onRemoveNode,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
+  subSelection,
+  onSubSelectionChange,
+  snapConfig,
+  onSnapConfigChange,
+  onDuplicateNode,
+  onMirrorNode,
+  onBooleanOp,
+  onSliceNode,
+  onExtrudeFaces,
+  onInsetFaces,
+  onBevelEdges,
 }) => {
   const [activeTab, setActiveTab] = useState<'info' | 'shaders' | 'transforms' | 'annotations'>('info');
+  const [collapsedTreeNodes, setCollapsedTreeNodes] = useState<Record<string, boolean>>({});
+  const [subCatalog, setSubCatalog] = useState<SubassemblyCatalogItem[]>([]);
+  const [selectedBuilder, setSelectedBuilder] = useState<string>('battery_pack');
+  const [addPos, setAddPos] = useState<[number, number, number]>([0, 0.5, 0]);
+  const [isAddingSub, setIsAddingSub] = useState<boolean>(false);
+  const [subAddError, setSubAddError] = useState<string | null>(null);
+  const [boolTargetId, setBoolTargetId] = useState<string>('');
+  const [extrudeDist, setExtrudeDist] = useState<number>(0.15);
+  const [insetDist, setInsetDist] = useState<number>(0.05);
+  const [sliceAxis, setSliceAxis] = useState<'x' | 'y' | 'z'>('y');
+  const [sliceKeep, setSliceKeep] = useState<SliceKeepMode>('positive');
+  const [sliceCap, setSliceCap] = useState<boolean>(true);
+  const [bevelWidth, setBevelWidth] = useState<number>(0.03);
+  const [bevelSegments, setBevelSegments] = useState<number>(2);
+  const [mirrorSpace, setMirrorSpace] = useState<'local' | 'world'>('local');
+  const [measureUnit, setMeasureUnit] = useState<MeasurementUnit>('cm');
+  const [modelingBusy, setModelingBusy] = useState<boolean>(false);
+  const [modelingMsg, setModelingMsg] = useState<string | null>(null);
+
+  const collectMeshNodes = (node: SceneHierarchyNode | null): SceneHierarchyNode[] => {
+    if (!node) return [];
+    const list: SceneHierarchyNode[] = [];
+    if (node.nodeType === 'component') list.push(node);
+    node.children.forEach((c) => list.push(...collectMeshNodes(c)));
+    return list;
+  };
+  const allMeshNodes = collectMeshNodes(hierarchyTree);
+
+  React.useEffect(() => {
+    api.getSubassemblies().then((items) => {
+      if (items.length > 0) {
+        setSubCatalog(items);
+        setSelectedBuilder(items[0].builder);
+      }
+    }).catch(() => {});
+  }, []);
+
+  const findHierarchyNode = (node: SceneHierarchyNode | null, id: string | null): SceneHierarchyNode | null => {
+    if (!node || !id) return null;
+    if (node.id === id) return node;
+    for (const child of node.children) {
+      const found = findHierarchyNode(child, id);
+      if (found) return found;
+    }
+    return null;
+  };
+  const selectedHierarchyNode = findHierarchyNode(hierarchyTree, selectedNodeId);
+  const selectedParentNode = selectedHierarchyNode?.parentId
+    ? findHierarchyNode(hierarchyTree, selectedHierarchyNode.parentId)
+    : null;
 
   if (!asset) {
     return (
@@ -121,17 +248,43 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
           <Box className="w-4 h-4 text-cyan-400 shrink-0" />
           <span className="font-semibold text-white truncate">Model Inspector</span>
         </div>
-        {onCollapse && (
-          <button
-            type="button"
-            onClick={onCollapse}
-            aria-label="Collapse inspector"
-            title="Collapse Inspector"
-            className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors shrink-0 cursor-pointer"
-          >
-            <PanelRightClose className="w-3.5 h-3.5" />
-          </button>
-        )}
+        <div className="flex items-center gap-1 shrink-0">
+          {onUndo && (
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              aria-label="Undo edit"
+              title="Undo (Cmd/Ctrl+Z)"
+              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              aria-label="Redo edit"
+              title="Redo (Cmd/Ctrl+Shift+Z)"
+              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onCollapse && (
+            <button
+              type="button"
+              onClick={onCollapse}
+              aria-label="Collapse inspector"
+              title="Collapse Inspector"
+              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors shrink-0 cursor-pointer"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Aligned 4-Tab Switcher */}
@@ -623,6 +776,734 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
 
           {/* Collapsible Advanced Telemetry Sections */}
           <div className="flex flex-col gap-2">
+            {/* Hierarchical Assembly Tree (GEM-06) */}
+            {hierarchyTree && (
+              <CollapsibleSection
+                title="Assembly Hierarchy"
+                icon={<FolderTree className="w-3.5 h-3.5 text-cyan-400" />}
+                defaultOpen={hierarchyTree.children.length > 0}
+                badge={
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {hierarchyTree.children.length} {hierarchyTree.children.length === 1 ? 'part' : 'parts'}
+                  </span>
+                }
+              >
+                <div className="flex flex-col gap-1 max-h-56 overflow-y-auto pr-1">
+                  {(() => {
+                    const renderNode = (node: SceneHierarchyNode, depth: number): React.ReactNode => {
+                      const hasChildren = node.children.length > 0;
+                      const isCollapsed = Boolean(collapsedTreeNodes[node.id]);
+                      const isSelected = selectedNodeId === node.id;
+                      const isHidden = Boolean(hiddenNodeIds[node.id]);
+                      return (
+                        <div key={node.id} className="flex flex-col">
+                          <div
+                            style={{ paddingLeft: `${depth * 12 + 4}px` }}
+                            className={`flex items-center justify-between py-1 pr-1.5 rounded text-[11px] transition-colors ${
+                              isSelected
+                                ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-500/40'
+                                : 'hover:bg-slate-800/70 text-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1 min-w-0 flex-1">
+                              {hasChildren ? (
+                                <button
+                                  type="button"
+                                  aria-label={`Toggle ${node.name}`}
+                                  onClick={() =>
+                                    setCollapsedTreeNodes((prev) => ({ ...prev, [node.id]: !prev[node.id] }))
+                                  }
+                                  className="p-0.5 text-slate-400 hover:text-white shrink-0"
+                                >
+                                  {isCollapsed ? <ChevronRight className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                </button>
+                              ) : (
+                                <span className="w-4 shrink-0" />
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onSelectNode?.(isSelected ? null : node.id)}
+                                className="flex items-center gap-1.5 min-w-0 flex-1 text-left truncate"
+                                title={node.name}
+                              >
+                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${node.nodeType === 'assembly' ? 'bg-amber-400' : 'bg-cyan-400'}`} />
+                                <span className={`truncate ${isHidden ? 'opacity-45 line-through' : ''}`}>{node.name}</span>
+                              </button>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={isHidden ? `Show ${node.name}` : `Hide ${node.name}`}
+                              onClick={() => onToggleNodeVisibility?.(node.id)}
+                              className="p-0.5 text-slate-400 hover:text-white shrink-0"
+                              title={isHidden ? 'Show' : 'Hide'}
+                            >
+                              {isHidden ? <EyeOff className="w-3 h-3 text-slate-500" /> : <Eye className="w-3 h-3" />}
+                            </button>
+                          </div>
+                          {hasChildren && !isCollapsed && node.children.map((c) => renderNode(c, depth + 1))}
+                        </div>
+                      );
+                    };
+                    return renderNode(hierarchyTree, 0);
+                  })()}
+                </div>
+                {selectedHierarchyNode && (
+                  <div className="mt-2 p-2 rounded bg-slate-900/90 border border-slate-800 text-[11px] space-y-1">
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">Selected:</span>
+                      <span className="text-cyan-300 font-medium truncate">{selectedHierarchyNode.name}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">ID:</span>
+                      <span className="font-mono text-[10px] text-slate-300 truncate">{selectedHierarchyNode.id}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-slate-400">Parent:</span>
+                      <span className="text-slate-200 truncate">{selectedParentNode?.name || 'Scene Root'}</span>
+                    </div>
+                    {selectedHierarchyNode.dimensions && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Size (m):</span>
+                        <span className="font-mono text-slate-200">
+                          {selectedHierarchyNode.dimensions.join(' × ')}
+                        </span>
+                      </div>
+                    )}
+                    {selectedHierarchyNode.materialName && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Material:</span>
+                        <span className="text-slate-200 truncate">{selectedHierarchyNode.materialName}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </CollapsibleSection>
+            )}
+
+            {/* GEM-07: Selected Node Transform, Dimensions & Material Editor */}
+            {selectedHierarchyNode && onUpdateNodeTransform && (
+              <CollapsibleSection
+                title="Edit Selected Node"
+                icon={<Sliders className="w-3.5 h-3.5 text-amber-400" />}
+                defaultOpen={true}
+                badge={
+                  <span className="text-[10px] uppercase font-mono text-amber-300">
+                    {selectedHierarchyNode.nodeType}
+                  </span>
+                }
+              >
+                <div className="space-y-3 text-[11px]">
+                  {/* Position / Rotation / Scale numeric inputs */}
+                  {(['position', 'rotation', 'scale'] as const).map((field) => {
+                    const curVec = selectedHierarchyNode[field] || (field === 'scale' ? [1, 1, 1] : [0, 0, 0]);
+                    const step = field === 'rotation' ? 5 : 0.05;
+                    return (
+                      <div key={field} className="space-y-1">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                          {field === 'rotation' ? 'Rotation (deg)' : field}
+                        </span>
+                        <div className="grid grid-cols-3 gap-1">
+                          {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                            <label key={axis} className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded px-1.5 py-1">
+                              <span className="text-[10px] text-slate-500">{axis}</span>
+                              <input
+                                type="number"
+                                step={step}
+                                value={Number(curVec[idx].toFixed(2))}
+                                onChange={(e) => {
+                                  const val = parseFloat(e.target.value);
+                                  if (!Number.isFinite(val)) return;
+                                  const nextVec: [number, number, number] = [curVec[0], curVec[1], curVec[2]];
+                                  nextVec[idx] = field === 'scale' ? Math.max(0.05, val) : val;
+                                  onUpdateNodeTransform(selectedHierarchyNode.id, {
+                                    position: selectedHierarchyNode.position || [0, 0, 0],
+                                    rotation: selectedHierarchyNode.rotation || [0, 0, 0],
+                                    scale: selectedHierarchyNode.scale || [1, 1, 1],
+                                    [field]: nextVec,
+                                  });
+                                }}
+                                className="w-full bg-transparent text-slate-100 font-mono text-[11px] focus:outline-none"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {/* Geometry Dimensions (Width / Height / Depth) */}
+                  {selectedHierarchyNode.dimensions && (
+                    <div className="space-y-1">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                        Dimensions (m)
+                      </span>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(['W', 'H', 'D'] as const).map((lbl, idx) => {
+                          const curDim = selectedHierarchyNode.dimensions![idx];
+                          const curScale = (selectedHierarchyNode.scale || [1, 1, 1])[idx];
+                          return (
+                            <label key={lbl} className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded px-1.5 py-1">
+                              <span className="text-[10px] text-slate-500">{lbl}</span>
+                              <input
+                                type="number"
+                                min={0.01}
+                                step={0.05}
+                                value={Number(curDim.toFixed(2))}
+                                onChange={(e) => {
+                                  const nextDim = parseFloat(e.target.value);
+                                  if (!Number.isFinite(nextDim) || nextDim <= 0.005 || curDim <= 0.001) return;
+                                  const ratio = nextDim / curDim;
+                                  const s = selectedHierarchyNode.scale || [1, 1, 1];
+                                  const nextScale: [number, number, number] = [s[0], s[1], s[2]];
+                                  nextScale[idx] = Number(Math.max(0.05, curScale * ratio).toFixed(3));
+                                  onUpdateNodeTransform(selectedHierarchyNode.id, {
+                                    position: selectedHierarchyNode.position || [0, 0, 0],
+                                    rotation: selectedHierarchyNode.rotation || [0, 0, 0],
+                                    scale: nextScale,
+                                  });
+                                }}
+                                className="w-full bg-transparent text-slate-100 font-mono text-[11px] focus:outline-none"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Material Editor */}
+                  {onUpdateNodeMaterial && (
+                    <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                          Material {selectedHierarchyNode.nodeType === 'assembly' ? '(Subtree)' : ''}
+                        </span>
+                        <input
+                          type="color"
+                          aria-label="Material base color"
+                          value={selectedHierarchyNode.materialProps?.colorHex || '#9aa0a8'}
+                          onChange={(e) => {
+                            const base = selectedHierarchyNode.materialProps || {
+                              colorHex: '#9aa0a8',
+                              metallic: 0.2,
+                              roughness: 0.6,
+                              opacity: 1,
+                              transparent: false,
+                            };
+                            onUpdateNodeMaterial(
+                              selectedHierarchyNode.id,
+                              { ...base, colorHex: e.target.value },
+                              selectedHierarchyNode.nodeType === 'assembly'
+                            );
+                          }}
+                          className="w-7 h-5 rounded bg-transparent border border-slate-700 cursor-pointer"
+                        />
+                      </div>
+                      {([
+                        ['Metallic', 'metallic'],
+                        ['Roughness', 'roughness'],
+                        ['Opacity', 'opacity'],
+                      ] as const).map(([label, key]) => {
+                        const base = selectedHierarchyNode.materialProps || {
+                          colorHex: '#9aa0a8',
+                          metallic: 0.2,
+                          roughness: 0.6,
+                          opacity: 1,
+                          transparent: false,
+                        };
+                        return (
+                          <label key={key} className="flex items-center justify-between gap-2">
+                            <span className="text-slate-400 w-16">{label}</span>
+                            <input
+                              type="range"
+                              min={key === 'opacity' ? 0.05 : 0}
+                              max={1}
+                              step={0.05}
+                              value={base[key]}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                onUpdateNodeMaterial(
+                                  selectedHierarchyNode.id,
+                                  {
+                                    ...base,
+                                    [key]: val,
+                                    transparent: key === 'opacity' ? val < 0.99 : base.transparent,
+                                  },
+                                  selectedHierarchyNode.nodeType === 'assembly'
+                                );
+                              }}
+                              className="flex-1 accent-cyan-400"
+                            />
+                            <span className="font-mono text-[10px] w-7 text-right text-slate-300">
+                              {base[key].toFixed(2)}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Remove Component / Subassembly */}
+                  {onRemoveNode && selectedHierarchyNode.parentId !== null && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveNode(selectedHierarchyNode.id)}
+                      className="w-full py-1.5 px-2 rounded-lg bg-red-950/60 hover:bg-red-900/70 border border-red-800/60 text-red-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove {selectedHierarchyNode.nodeType === 'assembly' ? 'Subassembly' : 'Component'}</span>
+                    </button>
+                  )}
+                </div>
+              </CollapsibleSection>
+            )}
+
+            {/* GEM-07: Add Reusable Subassembly */}
+            {onAddSubassembly && subCatalog.length > 0 && (
+              <CollapsibleSection
+                title="Add Subassembly"
+                icon={<Plus className="w-3.5 h-3.5 text-emerald-400" />}
+                defaultOpen={false}
+              >
+                <div className="space-y-2 text-[11px]">
+                  <label className="block space-y-1">
+                    <span className="text-[10px] text-slate-400">Subassembly Template</span>
+                    <select
+                      value={selectedBuilder}
+                      onChange={(e) => setSelectedBuilder(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1.5 text-slate-200 text-[11px]"
+                    >
+                      {subCatalog.map((item) => (
+                        <option key={item.builder} value={item.builder}>
+                          [{item.category}] {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {(['X', 'Y', 'Z'] as const).map((axis, idx) => (
+                      <label key={axis} className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded px-1.5 py-1">
+                        <span className="text-[10px] text-slate-500">{axis}</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={addPos[idx]}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            if (!Number.isFinite(val)) return;
+                            const next: [number, number, number] = [addPos[0], addPos[1], addPos[2]];
+                            next[idx] = val;
+                            setAddPos(next);
+                          }}
+                          className="w-full bg-transparent text-slate-100 font-mono text-[11px] focus:outline-none"
+                        />
+                      </label>
+                    ))}
+                  </div>
+                  {subAddError && <p className="text-red-400 text-[10px]">{subAddError}</p>}
+                  <button
+                    type="button"
+                    disabled={isAddingSub}
+                    onClick={async () => {
+                      setIsAddingSub(true);
+                      setSubAddError(null);
+                      try {
+                        const parentId =
+                          selectedHierarchyNode?.nodeType === 'assembly'
+                            ? selectedHierarchyNode.id
+                            : selectedHierarchyNode?.parentId || hierarchyTree?.id || null;
+                        await onAddSubassembly({
+                          builder_name: selectedBuilder,
+                          parentId,
+                          position: addPos,
+                        });
+                      } catch (err: any) {
+                        setSubAddError(err?.message || 'Failed to add subassembly');
+                      } finally {
+                        setIsAddingSub(false);
+                      }
+                    }}
+                    className="w-full py-1.5 px-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isAddingSub ? 'Building...' : 'Add to Assembly'}</span>
+                  </button>
+                </div>
+              </CollapsibleSection>
+            )}
+
+            {/* GEM-08: Advanced 3D Modeling Tools */}
+            {onSubSelectionChange && (
+              <CollapsibleSection
+                title="Modeling Tools"
+                icon={<Scissors className="w-3.5 h-3.5 text-cyan-400" />}
+                defaultOpen={false}
+              >
+                <div className="space-y-3 text-[11px]">
+                  {/* Selection Mode */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold">Selection Mode</span>
+                      {subSelection && subSelection.mode !== 'object' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSubSelectionChange({
+                              ...subSelection,
+                              faceIndices: [],
+                              edgePairs: [],
+                              vertexIndices: [],
+                            })
+                          }
+                          className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(['object', 'face', 'edge', 'vertex'] as SelectionMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() =>
+                            onSubSelectionChange({
+                              mode: m,
+                              nodeId: selectedNodeId,
+                              faceIndices: [],
+                              edgePairs: [],
+                              vertexIndices: [],
+                            })
+                          }
+                          className={`py-1 rounded text-[10px] font-semibold capitalize cursor-pointer ${
+                            (subSelection?.mode || 'object') === m
+                              ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-500/50'
+                              : 'bg-slate-900 text-slate-400 border border-slate-800'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                    {subSelection && subSelection.mode !== 'object' && (
+                      <p className="text-[10px] text-slate-400">
+                        Selected: {subSelection.mode === 'face'
+                          ? `${subSelection.faceIndices.length} face(s)`
+                          : subSelection.mode === 'edge'
+                            ? `${subSelection.edgePairs.length} edge(s)`
+                            : `${subSelection.vertexIndices.length} vertex(es)`} (Shift-click for multi)
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Precision Snapping */}
+                  {snapConfig && onSnapConfigChange && (
+                    <div className="space-y-1 pt-1 border-t border-slate-800/80">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] uppercase text-slate-400 font-semibold">Precision Snap</span>
+                        <input
+                          type="checkbox"
+                          checked={snapConfig.enabled}
+                          onChange={(e) => onSnapConfigChange({ ...snapConfig, enabled: e.target.checked })}
+                        />
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px]">
+                        <label className="flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={snapConfig.gridSnap}
+                            onChange={(e) => onSnapConfigChange({ ...snapConfig, gridSnap: e.target.checked })}
+                          />
+                          Grid
+                        </label>
+                        <label className="flex items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={snapConfig.vertexSnap}
+                            onChange={(e) => onSnapConfigChange({ ...snapConfig, vertexSnap: e.target.checked })}
+                          />
+                          Vertex
+                        </label>
+                        <select
+                          value={snapConfig.increment}
+                          onChange={(e) => onSnapConfigChange({ ...snapConfig, increment: parseFloat(e.target.value) })}
+                          className="ml-auto bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5 text-[10px]"
+                        >
+                          <option value={0.01}>0.01 m</option>
+                          <option value={0.05}>0.05 m</option>
+                          <option value={0.1}>0.10 m</option>
+                          <option value={0.25}>0.25 m</option>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Duplicate & Mirror */}
+                  {selectedHierarchyNode && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                      <div className="flex gap-1">
+                        {onDuplicateNode && (
+                          <button
+                            type="button"
+                            onClick={() => onDuplicateNode(selectedHierarchyNode.id)}
+                            className="flex-1 py-1 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium cursor-pointer"
+                          >
+                            Duplicate
+                          </button>
+                        )}
+                        <select
+                          value={mirrorSpace}
+                          onChange={(e) => setMirrorSpace(e.target.value as 'local' | 'world')}
+                          className="bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[10px]"
+                        >
+                          <option value="local">Local</option>
+                          <option value="world">World</option>
+                        </select>
+                      </div>
+                      {onMirrorNode && (
+                        <div className="grid grid-cols-3 gap-1">
+                          {(['x', 'y', 'z'] as const).map((ax) => (
+                            <button
+                              key={ax}
+                              type="button"
+                              onClick={() => onMirrorNode(selectedHierarchyNode.id, ax, mirrorSpace)}
+                              className="py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] uppercase cursor-pointer"
+                            >
+                              Mirror {ax}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Boolean CSG (Union / Difference / Intersection) */}
+                  {onBooleanOp && selectedHierarchyNode?.nodeType === 'component' && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold block">Boolean CSG</span>
+                      <select
+                        value={boolTargetId}
+                        onChange={(e) => setBoolTargetId(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-800 rounded px-2 py-1 text-[10px]"
+                      >
+                        <option value="">Select Operand B...</option>
+                        {allMeshNodes
+                          .filter((n) => n.id !== selectedHierarchyNode.id)
+                          .map((n) => (
+                            <option key={n.id} value={n.id}>
+                              {n.name}
+                            </option>
+                          ))}
+                      </select>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(['union', 'difference', 'intersection'] as BooleanOpType[]).map((op) => (
+                          <button
+                            key={op}
+                            type="button"
+                            disabled={modelingBusy || !boolTargetId}
+                            onClick={async () => {
+                              setModelingBusy(true);
+                              setModelingMsg(null);
+                              try {
+                                await onBooleanOp(selectedHierarchyNode.id, boolTargetId, op);
+                                setModelingMsg(`Boolean ${op} applied.`);
+                              } catch (err: any) {
+                                setModelingMsg(err?.message || `Boolean ${op} failed`);
+                              } finally {
+                                setModelingBusy(false);
+                              }
+                            }}
+                            className="py-1 rounded bg-cyan-950/50 hover:bg-cyan-900/60 border border-cyan-700/50 text-cyan-200 text-[10px] capitalize disabled:opacity-40 cursor-pointer"
+                          >
+                            {op}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Extrude & Inset (Contextual to Face Selection) */}
+                  {onExtrudeFaces && onInsetFaces && selectedHierarchyNode?.nodeType === 'component' && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold block">
+                        Extrude & Inset {subSelection?.faceIndices.length ? `(${subSelection.faceIndices.length} faces)` : '(select faces)'}
+                      </span>
+                      <div className="flex gap-1">
+                        <input
+                          type="number"
+                          step={0.05}
+                          value={extrudeDist}
+                          onChange={(e) => setExtrudeDist(parseFloat(e.target.value) || 0)}
+                          className="w-16 bg-slate-900 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={modelingBusy || !subSelection?.faceIndices.length}
+                          onClick={async () => {
+                            setModelingBusy(true);
+                            setModelingMsg(null);
+                            try {
+                              await onExtrudeFaces(selectedHierarchyNode.id, subSelection!.faceIndices, extrudeDist);
+                              setModelingMsg('Extrusion applied.');
+                            } catch (err: any) {
+                              setModelingMsg(err?.message || 'Extrude failed');
+                            } finally {
+                              setModelingBusy(false);
+                            }
+                          }}
+                          className="flex-1 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] disabled:opacity-40 cursor-pointer"
+                        >
+                          Extrude
+                        </button>
+                        <input
+                          type="number"
+                          step={0.01}
+                          min={0.005}
+                          value={insetDist}
+                          onChange={(e) => setInsetDist(parseFloat(e.target.value) || 0.01)}
+                          className="w-14 bg-slate-900 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={modelingBusy || !subSelection?.faceIndices.length}
+                          onClick={async () => {
+                            setModelingBusy(true);
+                            setModelingMsg(null);
+                            try {
+                              await onInsetFaces(selectedHierarchyNode.id, subSelection!.faceIndices, insetDist);
+                              setModelingMsg('Inset applied.');
+                            } catch (err: any) {
+                              setModelingMsg(err?.message || 'Inset failed');
+                            } finally {
+                              setModelingBusy(false);
+                            }
+                          }}
+                          className="flex-1 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] disabled:opacity-40 cursor-pointer"
+                        >
+                          Inset
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mesh Slicing & Bevel */}
+                  {onSliceNode && onBevelEdges && selectedHierarchyNode?.nodeType === 'component' && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold block">Plane Slice</span>
+                      <div className="flex items-center gap-1">
+                        <select value={sliceAxis} onChange={(e) => setSliceAxis(e.target.value as 'x' | 'y' | 'z')} className="bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[10px]">
+                          <option value="x">X</option>
+                          <option value="y">Y</option>
+                          <option value="z">Z</option>
+                        </select>
+                        <select value={sliceKeep} onChange={(e) => setSliceKeep(e.target.value as SliceKeepMode)} className="bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[10px]">
+                          <option value="positive">+ Side</option>
+                          <option value="negative">- Side</option>
+                          <option value="both">Both</option>
+                        </select>
+                        <label className="flex items-center gap-1 text-[10px]">
+                          <input type="checkbox" checked={sliceCap} onChange={(e) => setSliceCap(e.target.checked)} />
+                          Cap
+                        </label>
+                        <button
+                          type="button"
+                          disabled={modelingBusy}
+                          onClick={async () => {
+                            setModelingBusy(true);
+                            setModelingMsg(null);
+                            try {
+                              await onSliceNode(selectedHierarchyNode.id, sliceAxis, sliceKeep, sliceCap);
+                              setModelingMsg('Slice applied.');
+                            } catch (err: any) {
+                              setModelingMsg(err?.message || 'Slice failed');
+                            } finally {
+                              setModelingBusy(false);
+                            }
+                          }}
+                          className="ml-auto py-1 px-2 rounded bg-amber-950/60 hover:bg-amber-900/70 border border-amber-700/60 text-amber-200 text-[10px] cursor-pointer"
+                        >
+                          Slice
+                        </button>
+                      </div>
+
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold block pt-1">Bevel / Chamfer</span>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          step={0.01}
+                          min={0.005}
+                          value={bevelWidth}
+                          onChange={(e) => setBevelWidth(parseFloat(e.target.value) || 0.02)}
+                          className="w-16 bg-slate-900 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px]"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={6}
+                          value={bevelSegments}
+                          onChange={(e) => setBevelSegments(parseInt(e.target.value, 10) || 1)}
+                          className="w-12 bg-slate-900 border border-slate-800 rounded px-1.5 py-1 font-mono text-[10px]"
+                          title="Segments (1=chamfer, >=2=bevel)"
+                        />
+                        <button
+                          type="button"
+                          disabled={modelingBusy}
+                          onClick={async () => {
+                            setModelingBusy(true);
+                            setModelingMsg(null);
+                            try {
+                              await onBevelEdges(selectedHierarchyNode.id, bevelWidth, bevelSegments);
+                              setModelingMsg('Bevel applied.');
+                            } catch (err: any) {
+                              setModelingMsg(err?.message || 'Bevel failed');
+                            } finally {
+                              setModelingBusy(false);
+                            }
+                          }}
+                          className="ml-auto py-1 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] cursor-pointer"
+                        >
+                          Bevel
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Precision Measurement Summary */}
+                  <div className="space-y-1 pt-1 border-t border-slate-800/80">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold">Measurement</span>
+                      <select
+                        value={measureUnit}
+                        onChange={(e) => setMeasureUnit(e.target.value as MeasurementUnit)}
+                        className="bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5 text-[10px]"
+                      >
+                        <option value="mm">mm</option>
+                        <option value="cm">cm</option>
+                        <option value="m">m</option>
+                        <option value="in">in</option>
+                      </select>
+                    </div>
+                    {selectedHierarchyNode?.dimensions && (
+                      <div className="text-[10px] font-mono text-slate-300">
+                        Bounds: {selectedHierarchyNode.dimensions.map((d) => convertMetersToUnit(d, measureUnit).toFixed(2)).join(' × ')} {measureUnit}
+                      </div>
+                    )}
+                    {measurementData?.distance != null && (
+                      <div className="text-[10px] font-mono text-cyan-300">
+                        Caliper: {convertMetersToUnit(measurementData.distance, measureUnit).toFixed(2)} {measureUnit}
+                      </div>
+                    )}
+                  </div>
+
+                  {modelingMsg && (
+                    <p className="text-[10px] text-amber-300 bg-slate-900/90 border border-slate-800 rounded p-1.5">
+                      {modelingMsg}
+                    </p>
+                  )}
+                </div>
+              </CollapsibleSection>
+            )}
+
             {/* Mesh Diagnostics & 3D Print Slicing */}
             <CollapsibleSection
               title="Mesh Diagnostics"
