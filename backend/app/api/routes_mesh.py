@@ -495,3 +495,48 @@ async def modeling_bevel(payload: Dict[str, Any]):
         )
     except ModelingOperationError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/sketch-extrude", response_model=Dict[str, Any])
+async def modeling_sketch_extrude(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.sketch_extrude(
+            profile_2d=list(payload.get("profile_2d", [])),
+            plane=str(payload.get("plane", "XY")),
+            depth=float(payload.get("depth", 0.2)),
+            origin_3d=tuple(payload.get("origin_3d", [0.0, 0.0, 0.0])),
+            name=str(payload.get("name", "sketch_extrude")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/sketch-revolve", response_model=Dict[str, Any])
+async def modeling_sketch_revolve(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.sketch_revolve(
+            profile_2d=list(payload.get("profile_2d", [])),
+            plane=str(payload.get("plane", "XY")),
+            axis=str(payload.get("axis", "y")),
+            angle_deg=float(payload.get("angle_deg", 360.0)),
+            segments=int(payload.get("segments", 32)),
+            origin_3d=tuple(payload.get("origin_3d", [0.0, 0.0, 0.0])),
+            name=str(payload.get("name", "sketch_revolve")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/sketch-sweep", response_model=Dict[str, Any])
+async def modeling_sketch_sweep(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.sketch_sweep(
+            profile_2d=list(payload.get("profile_2d", [])),
+            path_3d=list(payload.get("path_3d", [])),
+            name=str(payload.get("name", "sketch_sweep")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

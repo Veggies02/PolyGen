@@ -91,4 +91,34 @@ export const modelingApi = {
   ): Promise<ModelingApiResponse> {
     return postModeling('bevel', { glb_base64, width, segments, angle_threshold_deg, name });
   },
+
+  sketchExtrude(
+    profile_2d: Array<[number, number]>,
+    plane: 'XY' | 'XZ' | 'YZ',
+    depth: number,
+    origin_3d: [number, number, number] = [0, 0, 0],
+    name = 'sketch_extrude'
+  ): Promise<ModelingApiResponse> {
+    return postModeling('sketch-extrude', { profile_2d, plane, depth, origin_3d, name });
+  },
+
+  sketchRevolve(
+    profile_2d: Array<[number, number]>,
+    plane: 'XY' | 'XZ' | 'YZ',
+    axis: 'x' | 'y',
+    angle_deg: number,
+    segments = 32,
+    origin_3d: [number, number, number] = [0, 0, 0],
+    name = 'sketch_revolve'
+  ): Promise<ModelingApiResponse> {
+    return postModeling('sketch-revolve', { profile_2d, plane, axis, angle_deg, segments, origin_3d, name });
+  },
+
+  sketchSweep(
+    profile_2d: Array<[number, number]>,
+    path_3d: Array<[number, number, number]>,
+    name = 'sketch_sweep'
+  ): Promise<ModelingApiResponse> {
+    return postModeling('sketch-sweep', { profile_2d, path_3d, name });
+  },
 };

@@ -472,3 +472,264 @@ class ModelingOperations:
             return {"success": True, "beveled_edges": int(len(sharp_pairs)), "segments": segs, **_mesh_stats(out, name)}
 
         raise ModelingOperationError("Bevel/chamfer requires a closed watertight mesh.")
+
+    # ------------------------------------------------------------------
+    # GEM-11: Sketch-Based 3D Feature Operations (Extrude, Revolve, Sweep)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _earclip_2d(pts: List[Tuple[float, float]]) -> Tuple[List[Tuple[float, float]], List[Tuple[int, int, int]]]:
+        """Pure-Python ear-clipping triangulation for simple 2D polygons."""
+        if len(pts) < 3:
+            raise ModelingOperationError("Profile requires at least 3 vertices.")
+        # Remove consecutive duplicates
+        clean: List[Tuple[float, float]] = []
+        for x, y in pts:
+            if not clean or math.hypot(x - clean[-1][0], y - clean[-1][1]) > 1e-7:
+                clean.append((float(x), float(y)))
+        if len(clean) > 1 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) <= 1e-7:
+            clean.pop()
+        if len(clean) < 3:
+            raise ModelingOperationError("Profile collapsed to fewer than 3 distinct points.")
+
+        # Signed area (shoelace)
+        area = 0.0
+        n = len(clean)
+        for i in range(n):
+            x1, y1 = clean[i]
+            x2, y2 = clean[(i + 1) % n]
+            area += x1 * y2 - x2 * y1
+        area *= 0.5
+        if abs(area) < 1e-8:
+            raise ModelingOperationError("Sketch profile has zero area (collinear vertices).")
+        if area < 0:
+            clean = list(reversed(clean))
+
+        def _cross(ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> float:
+            return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+        def _in_tri(px: float, py: float, ax: float, ay: float, bx: float, by: float, cx: float, cy: float) -> bool:
+            c1 = _cross(ax, ay, bx, by, px, py)
+            c2 = _cross(bx, by, cx, cy, px, py)
+            c3 = _cross(cx, cy, ax, ay, px, py)
+            return c1 >= -1e-9 and c2 >= -1e-9 and c3 >= -1e-9
+
+        indices = list(range(len(clean)))
+        tris: List[Tuple[int, int, int]] = []
+        guard = 0
+        while len(indices) > 3 and guard < 10000:
+            guard += 1
+            ear_found = False
+            m = len(indices)
+            for i in range(m):
+                ia = indices[(i - 1) % m]
+                ib = indices[i]
+                ic = indices[(i + 1) % m]
+                ax, ay = clean[ia]
+                bx, by = clean[ib]
+                cx, cy = clean[ic]
+                if _cross(ax, ay, bx, by, cx, cy) <= 1e-9:
+                    continue
+                if any(
+                    _in_tri(clean[k][0], clean[k][1], ax, ay, bx, by, cx, cy)
+                    for k in indices
+                    if k not in (ia, ib, ic)
+                ):
+                    continue
+                tris.append((ia, ib, ic))
+                indices.pop(i)
+                ear_found = True
+                break
+            if not ear_found:
+                # Fallback fan if slightly self-touching
+                for i in range(1, len(indices) - 1):
+                    tris.append((indices[0], indices[i], indices[i + 1]))
+                indices = []
+                break
+        if len(indices) == 3:
+            tris.append((indices[0], indices[1], indices[2]))
+        return clean, tris
+
+    @staticmethod
+    def _map_plane_to_3d(
+        u: float, v: float, w: float, plane: str, origin: Sequence[float]
+    ) -> Tuple[float, float, float]:
+        ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
+        p = plane.upper()
+        if p == "XZ":
+            return (ox + u, oy + w, oz + v)
+        if p == "YZ":
+            return (ox + w, oy + v, oz + u)
+        return (ox + u, oy + v, oz + w)  # XY
+
+    @classmethod
+    def sketch_extrude(
+        cls,
+        profile_2d: List[Sequence[float]],
+        plane: str = "XY",
+        depth: float = 0.2,
+        origin_3d: Sequence[float] = (0.0, 0.0, 0.0),
+        name: str = "sketch_extrude",
+    ) -> Dict[str, Any]:
+        if not math.isfinite(depth) or abs(depth) < 1e-5:
+            raise ModelingOperationError("Extrusion depth must be non-zero and finite.")
+        pts_2d = [(float(p[0]), float(p[1])) for p in profile_2d]
+        clean, tris = cls._earclip_2d(pts_2d)
+        n = len(clean)
+        w0 = 0.0 if depth >= 0 else float(depth)
+        w1 = float(depth) if depth >= 0 else 0.0
+
+        verts: List[Tuple[float, float, float]] = []
+        for u, v in clean:
+            verts.append(cls._map_plane_to_3d(u, v, w0, plane, origin_3d))
+        for u, v in clean:
+            verts.append(cls._map_plane_to_3d(u, v, w1, plane, origin_3d))
+
+        faces: List[Tuple[int, int, int]] = []
+        # Bottom cap (outward -W) & top cap (outward +W)
+        for ia, ib, ic in tris:
+            faces.append((ia, ic, ib))
+            faces.append((n + ia, n + ib, n + ic))
+        # Side walls
+        for i in range(n):
+            j = (i + 1) % n
+            faces.append((i, j, n + j))
+            faces.append((i, n + j, n + i))
+
+        mesh = trimesh.Trimesh(vertices=np.asarray(verts, dtype=np.float64), faces=np.asarray(faces, dtype=np.int64), process=True)
+        mesh.fix_normals()
+        _validate_mesh(mesh, "sketch_extrude")
+        return {"success": True, **_mesh_stats(mesh, name)}
+
+    @classmethod
+    def sketch_revolve(
+        cls,
+        profile_2d: List[Sequence[float]],
+        plane: str = "XY",
+        axis: str = "y",
+        angle_deg: float = 360.0,
+        segments: int = 32,
+        origin_3d: Sequence[float] = (0.0, 0.0, 0.0),
+        name: str = "sketch_revolve",
+    ) -> Dict[str, Any]:
+        if not math.isfinite(angle_deg) or abs(angle_deg) < 1.0 or abs(angle_deg) > 360.0:
+            raise ModelingOperationError("Revolution angle must be between 1 and 360 degrees.")
+        pts_2d = [(float(p[0]), float(p[1])) for p in profile_2d]
+        clean, tris = cls._earclip_2d(pts_2d)
+        ax = axis.lower().strip()
+        if ax not in {"x", "y"}:
+            raise ModelingOperationError("Revolution axis in sketch plane must be 'x' or 'y'.")
+
+        # Validate non-self-intersection: all points must stay on one side of axis
+        coords = [p[0] if ax == "y" else p[1] for p in clean]
+        if min(coords) < -1e-6 and max(coords) > 1e-6:
+            raise ModelingOperationError("Self-intersecting profile: profile crosses the revolution axis.")
+
+        segs = max(6, min(96, int(segments)))
+        full_circle = abs(abs(angle_deg) - 360.0) < 0.05
+        n_rings = segs if full_circle else segs + 1
+        rad_total = math.radians(angle_deg)
+        n = len(clean)
+
+        verts: List[Tuple[float, float, float]] = []
+        for s_i in range(n_rings):
+            ang = (rad_total * s_i) / segs
+            ca, sa = math.cos(ang), math.sin(ang)
+            for u, v in clean:
+                if ax == "y":
+                    ru, rv, rw = u * ca, v, u * sa
+                else:
+                    ru, rv, rw = u, v * ca, v * sa
+                verts.append(cls._map_plane_to_3d(ru, rv, rw, plane, origin_3d))
+
+        faces: List[Tuple[int, int, int]] = []
+        step_limit = segs if full_circle else segs
+        for s_i in range(step_limit):
+            next_s = (s_i + 1) % segs if full_circle else (s_i + 1)
+            b0 = s_i * n
+            b1 = next_s * n
+            for i in range(n):
+                j = (i + 1) % n
+                faces.append((b0 + i, b0 + j, b1 + j))
+                faces.append((b0 + i, b1 + j, b1 + i))
+
+        if not full_circle:
+            last_base = (n_rings - 1) * n
+            for ia, ib, ic in tris:
+                faces.append((ia, ic, ib))
+                faces.append((last_base + ia, last_base + ib, last_base + ic))
+
+        mesh = trimesh.Trimesh(vertices=np.asarray(verts, dtype=np.float64), faces=np.asarray(faces, dtype=np.int64), process=True)
+        mesh.fix_normals()
+        _validate_mesh(mesh, "sketch_revolve")
+        return {"success": True, **_mesh_stats(mesh, name)}
+
+    @classmethod
+    def sketch_sweep(
+        cls,
+        profile_2d: List[Sequence[float]],
+        path_3d: List[Sequence[float]],
+        name: str = "sketch_sweep",
+    ) -> Dict[str, Any]:
+        if len(path_3d) < 2:
+            raise ModelingOperationError("Sweep path requires at least 2 3D points.")
+        pts_2d = [(float(p[0]), float(p[1])) for p in profile_2d]
+        clean, tris = cls._earclip_2d(pts_2d)
+        path = np.asarray(path_3d, dtype=np.float64)
+        if path.shape[1] != 3 or not np.all(np.isfinite(path)):
+            raise ModelingOperationError("Sweep path must contain finite 3D points.")
+
+        n = len(clean)
+        m_pts = len(path)
+        verts: List[Tuple[float, float, float]] = []
+
+        # Initial frame at path[0]
+        t0 = path[1] - path[0]
+        t0_len = float(np.linalg.norm(t0))
+        if t0_len < 1e-8:
+            raise ModelingOperationError("Sweep path has zero-length initial segment.")
+        tangent = t0 / t0_len
+        up = np.array([0.0, 1.0, 0.0]) if abs(tangent[1]) < 0.9 else np.array([1.0, 0.0, 0.0])
+        normal = np.cross(up, tangent)
+        normal /= float(np.linalg.norm(normal))
+        binormal = np.cross(tangent, normal)
+
+        for k in range(m_pts):
+            if k > 0:
+                tk = (path[k + 1] - path[k - 1]) if k < m_pts - 1 else (path[k] - path[k - 1])
+                tk_len = float(np.linalg.norm(tk))
+                if tk_len > 1e-8:
+                    new_t = tk / tk_len
+                    rot_axis = np.cross(tangent, new_t)
+                    sin_a = float(np.linalg.norm(rot_axis))
+                    if sin_a > 1e-7:
+                        cos_a = float(np.clip(np.dot(tangent, new_t), -1.0, 1.0))
+                        ang = math.atan2(sin_a, cos_a)
+                        rmat = trimesh.transformations.rotation_matrix(ang, rot_axis / sin_a)[:3, :3]
+                        normal = rmat @ normal
+                        binormal = rmat @ binormal
+                    tangent = new_t
+
+            center = path[k]
+            for u, v in clean:
+                pt = center + u * normal + v * binormal
+                verts.append((float(pt[0]), float(pt[1]), float(pt[2])))
+
+        faces: List[Tuple[int, int, int]] = []
+        for k in range(m_pts - 1):
+            b0 = k * n
+            b1 = (k + 1) * n
+            for i in range(n):
+                j = (i + 1) % n
+                faces.append((b0 + i, b0 + j, b1 + j))
+                faces.append((b0 + i, b1 + j, b1 + i))
+
+        last_base = (m_pts - 1) * n
+        for ia, ib, ic in tris:
+            faces.append((ia, ic, ib))
+            faces.append((last_base + ia, last_base + ib, last_base + ic))
+
+        mesh = trimesh.Trimesh(vertices=np.asarray(verts, dtype=np.float64), faces=np.asarray(faces, dtype=np.int64), process=True)
+        mesh.fix_normals()
+        _validate_mesh(mesh, "sketch_sweep")
+        return {"success": True, **_mesh_stats(mesh, name)}
