@@ -22,11 +22,15 @@ from .quality_evaluator import (
     QualityEvaluator,
 )
 from .spec_schema import (
+    AssemblySpec,
     ComponentSpec,
     DimensionConstraints,
+    MaterialSpec,
     ObjectSpecification,
     RelationshipSpec,
     RelationshipType,
+    SpecificationValidationError,
+    TransformSpec,
 )
 
 
@@ -52,6 +56,8 @@ class AssemblyResult(BaseModel):
     scene: Any = None
     combined_mesh: Any = None
     component_meshes: Dict[str, Any] = Field(default_factory=dict)
+    component_specs: Dict[str, Any] = Field(default_factory=dict)
+    hierarchy_tree: Optional[Dict[str, Any]] = None
     face_component_colors: Optional[Any] = None  # (F, 3) uint8 per-face albedo for UV baking
     face_component_roughness: Optional[Any] = None  # (F,) float32 per-face roughness
     face_component_metallic: Optional[Any] = None   # (F,) float32 per-face metallic
@@ -79,22 +85,136 @@ class AssemblyEngine:
         complexity = spec.complexity or spec.poly_budget
 
         # ------------------------------------------------------------------
-        # Stage A: Geometry Construction (primitive generation)
+        # Stage A: Recursive Geometry Construction & Transform Propagation
         # ------------------------------------------------------------------
         t_const0 = time.perf_counter()
         built_meshes: Dict[str, trimesh.Trimesh] = {}
-        comp_map: Dict[str, ComponentSpec] = {c.name: c for c in spec.components}
+        local_meshes: Dict[str, trimesh.Trimesh] = {}
+        comp_local_mats: Dict[str, np.ndarray] = {}
+        comp_parent_asm: Dict[str, str] = {}
+        comp_map: Dict[str, ComponentSpec] = {}
+        asm_components: Dict[str, List[str]] = {}
+        instance_cache: Dict[str, trimesh.Trimesh] = {}
         errors: List[str] = []
         warnings: List[str] = []
 
-        for comp in spec.components:
-            mesh = ComponentLibrary.build_component(comp, poly_budget=complexity)
-            mesh = cls._apply_transform(mesh, comp)
-            comp_errs = cls._validate_single_mesh(mesh, comp.name)
-            if comp_errs:
-                errors.extend(comp_errs)
-                continue
-            built_meshes[comp.name] = mesh
+        root_asm = spec.to_hierarchical()
+        has_explicit_hierarchy = (spec.root_assembly is not None) or bool(spec.assemblies)
+
+        scene = trimesh.Scene()
+        asm_graph_nodes: List[Tuple[str, Optional[str], np.ndarray]] = []
+
+        def _build_recursive(
+            asm: AssemblySpec,
+            parent_world: np.ndarray,
+            parent_node_name: Optional[str],
+            inherited_mat: Optional[MaterialSpec],
+            overrides: Dict[str, MaterialSpec],
+            parent_visible: bool,
+        ) -> Dict[str, Any]:
+            local_mat = cls._transform_to_matrix(asm.transform)
+            world_mat = parent_world @ local_mat
+            eff_mat = asm.material if asm.material is not None else (inherited_mat if asm.inherit_material else None)
+            merged_overrides = {**overrides, **asm.material_overrides}
+            eff_visible = parent_visible and asm.visible
+            asm_components[asm.id] = []
+            asm_graph_nodes.append((asm.id, parent_node_name, local_mat))
+
+            child_comp_nodes: List[Dict[str, Any]] = []
+            for comp in asm.components:
+                eff_comp = comp
+                if comp.name in merged_overrides:
+                    eff_comp = comp.model_copy(update={"material": merged_overrides[comp.name]})
+                elif comp.inherit_material and eff_mat is not None:
+                    eff_comp = comp.model_copy(update={"material": eff_mat})
+                if eff_comp.parent_id is None:
+                    eff_comp = eff_comp.model_copy(update={"parent_id": asm.id})
+
+                comp_map[eff_comp.name] = eff_comp
+                comp_parent_asm[eff_comp.name] = asm.id
+                asm_components[asm.id].append(eff_comp.name)
+
+                # Geometry instancing cache
+                if eff_comp.instance_of and eff_comp.instance_of in instance_cache:
+                    base_mesh = instance_cache[eff_comp.instance_of].copy()
+                else:
+                    base_mesh = ComponentLibrary.build_component(eff_comp, poly_budget=complexity)
+                    instance_cache[eff_comp.name] = base_mesh
+                    if eff_comp.instance_of:
+                        instance_cache[eff_comp.instance_of] = base_mesh
+
+                c_local_mat = cls._transform_to_matrix(eff_comp.transform)
+                c_world_mat = world_mat @ c_local_mat
+                world_mesh = base_mesh.copy()
+                world_mesh.apply_transform(c_world_mat)
+
+                comp_errs = cls._validate_single_mesh(world_mesh, eff_comp.name)
+                if comp_errs:
+                    errors.extend(comp_errs)
+                    continue
+
+                local_meshes[eff_comp.name] = base_mesh
+                comp_local_mats[eff_comp.name] = c_local_mat
+                built_meshes[eff_comp.name] = world_mesh
+                child_comp_nodes.append({
+                    "id": eff_comp.id or eff_comp.name,
+                    "name": eff_comp.name,
+                    "node_type": "component",
+                    "primitive": eff_comp.primitive.value,
+                    "parent_id": asm.id,
+                    "visible": eff_visible and eff_comp.visible,
+                    "material": {
+                        "name": eff_comp.material.name,
+                        "category": eff_comp.material.category,
+                        "alpha_mode": eff_comp.material.alpha_mode,
+                        "color_rgb": list(eff_comp.material.base_color_rgb),
+                    },
+                    "dimensions": [round(float(x), 4) for x in world_mesh.extents],
+                    "transform": {
+                        "position": list(eff_comp.transform.position),
+                        "rotation_deg": list(eff_comp.transform.rotation_deg),
+                        "scale": list(eff_comp.transform.scale),
+                    },
+                    "metadata": eff_comp.metadata,
+                })
+
+            child_asm_nodes: List[Dict[str, Any]] = []
+            for child_asm in asm.child_assemblies:
+                child_node = _build_recursive(
+                    child_asm,
+                    world_mat,
+                    asm.id,
+                    eff_mat,
+                    merged_overrides,
+                    eff_visible,
+                )
+                child_asm_nodes.append(child_node)
+                asm_components[asm.id].extend(asm_components.get(child_asm.id, []))
+
+            return {
+                "id": asm.id,
+                "name": asm.name,
+                "node_type": "assembly",
+                "parent_id": parent_node_name,
+                "visible": eff_visible,
+                "transform": {
+                    "position": list(asm.transform.position),
+                    "rotation_deg": list(asm.transform.rotation_deg),
+                    "scale": list(asm.transform.scale),
+                },
+                "metadata": asm.metadata,
+                "components": child_comp_nodes,
+                "child_assemblies": child_asm_nodes,
+            }
+
+        hierarchy_tree = _build_recursive(
+            root_asm,
+            np.eye(4, dtype=np.float64),
+            None,
+            spec.primary_material,
+            {},
+            True,
+        )
 
         construction_s = round(time.perf_counter() - t_const0, 4)
 
@@ -116,26 +236,33 @@ class AssemblyEngine:
                 scene=trimesh.Scene(),
                 combined_mesh=None,
                 component_meshes=built_meshes,
+                component_specs=comp_map,
+                hierarchy_tree=hierarchy_tree,
                 validation=report,
                 construction_time_seconds=construction_s,
                 assembly_time_seconds=round(time.perf_counter() - t_asm0, 4),
             )
 
-        # Solve explicit spatial relationships (positioned_above, attached_to, inside, etc.)
-        cls._solve_relationships(built_meshes, comp_map, spec.relationships)
+        # Solve explicit spatial relationships (supporting both components & assemblies)
+        cls._solve_relationships(built_meshes, comp_map, spec.relationships, asm_components=asm_components)
 
         # Apply real-world DimensionConstraints scaling if specified
         if spec.dimensions.has_explicit_constraints():
             cls._apply_dimension_constraints(built_meshes, spec.dimensions)
 
-        scene = trimesh.Scene()
         ordered_meshes: List[trimesh.Trimesh] = []
         face_colors_chunks: List[np.ndarray] = []
         face_rough_chunks: List[np.ndarray] = []
         face_metal_chunks: List[np.ndarray] = []
 
-        for comp in spec.components:
-            mesh = built_meshes.get(comp.name)
+        # Populate hierarchical scene graph
+        if has_explicit_hierarchy:
+            for asm_id, parent_id, lmat in asm_graph_nodes:
+                frame_from = parent_id if parent_id is not None else scene.graph.base_frame
+                scene.graph.update(frame_to=asm_id, frame_from=frame_from, matrix=lmat)
+
+        for cname, comp in comp_map.items():
+            mesh = built_meshes.get(cname)
             if mesh is None:
                 continue
             cls._apply_component_material(mesh, comp)
@@ -146,7 +273,18 @@ class AssemblyEngine:
             face_rough_chunks.append(np.full(n_faces, float(comp.material.roughness), dtype=np.float32))
             face_metal_chunks.append(np.full(n_faces, float(comp.material.metallic), dtype=np.float32))
             ordered_meshes.append(mesh)
-            scene.add_geometry(mesh, node_name=comp.name, geom_name=comp.name)
+            if has_explicit_hierarchy and cname in local_meshes and cname in comp_parent_asm:
+                lmesh = local_meshes[cname].copy()
+                cls._apply_component_material(lmesh, comp)
+                scene.add_geometry(
+                    lmesh,
+                    node_name=cname,
+                    geom_name=cname,
+                    parent_node_name=comp_parent_asm[cname],
+                    transform=comp_local_mats[cname],
+                )
+            else:
+                scene.add_geometry(mesh, node_name=cname, geom_name=cname)
 
         combined = trimesh.util.concatenate(ordered_meshes)
         face_component_colors = np.vstack(face_colors_chunks) if face_colors_chunks else None
@@ -173,6 +311,8 @@ class AssemblyEngine:
                 scene=scene,
                 combined_mesh=combined,
                 component_meshes=built_meshes,
+                component_specs=comp_map,
+                hierarchy_tree=hierarchy_tree,
                 face_component_colors=face_component_colors,
                 face_component_roughness=face_component_roughness,
                 face_component_metallic=face_component_metallic,
@@ -191,6 +331,8 @@ class AssemblyEngine:
             scene=scene,
             combined_mesh=combined,
             component_meshes=built_meshes,
+            component_specs=comp_map,
+            hierarchy_tree=hierarchy_tree,
             face_component_colors=face_component_colors,
             face_component_roughness=face_component_roughness,
             face_component_metallic=face_component_metallic,
@@ -202,78 +344,148 @@ class AssemblyEngine:
             validation_time_seconds=validation_s,
         )
 
+    @staticmethod
+    def _transform_to_matrix(t: TransformSpec) -> np.ndarray:
+        """Builds a 4x4 homogeneous transform matrix T * R(xyz) * S."""
+        sx, sy, sz = t.scale
+        S = np.diag([sx, sy, sz, 1.0])
+        rx, ry, rz = (math.radians(a) for a in t.rotation_deg)
+        R = trimesh.transformations.euler_matrix(rx, ry, rz, axes="sxyz")
+        T = trimesh.transformations.translation_matrix(t.position)
+        return T @ R @ S
+
     @classmethod
     def _solve_relationships(
         cls,
         meshes: Dict[str, trimesh.Trimesh],
         comp_map: Dict[str, ComponentSpec],
         relationships: List[RelationshipSpec],
+        asm_components: Optional[Dict[str, List[str]]] = None,
     ) -> None:
         """
-        Resolves relative component positions for relationships flagged with
-        `solve_position=True` or components with `use_relative_placement=True`.
+        Resolves relative component and assembly positions for relationships flagged with
+        `solve_position=True` or components with `use_relative_placement=True`, rejecting
+        circular dependency chains.
         """
+        asm_components = asm_components or {}
+
+        # Validate circular solve_position dependency chains
+        dep_adj: Dict[str, List[str]] = {}
+        for rel in relationships:
+            src_comp = comp_map.get(rel.source)
+            if rel.solve_position or (src_comp and src_comp.use_relative_placement):
+                dep_adj.setdefault(rel.source, []).append(rel.target)
+        state: Dict[str, int] = {}
+
+        def _dfs_cycle(node: str) -> None:
+            state[node] = 1
+            for nxt in dep_adj.get(node, []):
+                if state.get(nxt) == 1:
+                    raise SpecificationValidationError(
+                        f"Circular spatial relationship dependency detected involving '{node}' -> '{nxt}'."
+                    )
+                if state.get(nxt, 0) == 0 and nxt in dep_adj:
+                    _dfs_cycle(nxt)
+            state[node] = 2
+
+        for node in list(dep_adj.keys()):
+            if state.get(node, 0) == 0:
+                _dfs_cycle(node)
+
+        def _group_meshes(key: str) -> List[trimesh.Trimesh]:
+            if key in meshes:
+                return [meshes[key]]
+            if key in asm_components:
+                return [meshes[c] for c in asm_components[key] if c in meshes]
+            return []
+
+        def _group_bounds(group: List[trimesh.Trimesh]) -> np.ndarray:
+            mins = np.min([m.bounds[0] for m in group], axis=0)
+            maxs = np.max([m.bounds[1] for m in group], axis=0)
+            return np.vstack([mins, maxs])
+
         for rel in relationships:
             src_comp = comp_map.get(rel.source)
             if not rel.solve_position and not (src_comp and src_comp.use_relative_placement):
                 continue
-            src = meshes.get(rel.source)
-            tgt = meshes.get(rel.target)
-            if src is None or tgt is None:
+            src_group = _group_meshes(rel.source)
+            tgt_group = _group_meshes(rel.target)
+            if not src_group or not tgt_group:
                 continue
 
-            sb = src.bounds
-            tb = tgt.bounds
+            sb = _group_bounds(src_group)
+            tb = _group_bounds(tgt_group)
             sc = (sb[0] + sb[1]) * 0.5
             tc = (tb[0] + tb[1]) * 0.5
             ox, oy, oz = rel.offset
             r_type = rel.relation
 
+            def _translate_src(delta: List[float]) -> None:
+                for m in src_group:
+                    m.apply_translation(delta)
+
             if r_type == RelationshipType.POSITIONED_ABOVE.value:
-                dx = tc[0] - sc[0] + ox
-                dy = (tb[1][1] + rel.clearance) - sb[0][1] + oy
-                dz = tc[2] - sc[2] + oz
-                src.apply_translation([dx, dy, dz])
+                _translate_src([tc[0] - sc[0] + ox, (tb[1][1] + rel.clearance) - sb[0][1] + oy, tc[2] - sc[2] + oz])
 
             elif r_type == RelationshipType.POSITIONED_BELOW.value:
-                dx = tc[0] - sc[0] + ox
-                dy = (tb[0][1] - rel.clearance) - sb[1][1] + oy
-                dz = tc[2] - sc[2] + oz
-                src.apply_translation([dx, dy, dz])
+                _translate_src([tc[0] - sc[0] + ox, (tb[0][1] - rel.clearance) - sb[1][1] + oy, tc[2] - sc[2] + oz])
 
-            elif r_type in {RelationshipType.ATTACHED_TO.value, RelationshipType.CONNECTED_TO.value}:
+            elif r_type in {
+                RelationshipType.ATTACHED_TO.value,
+                RelationshipType.CONNECTED_TO.value,
+                RelationshipType.MOUNTED_ON.value,
+                RelationshipType.FIXED_TO.value,
+            }:
                 anchor = (rel.anchor or "top").lower()
                 dx = tc[0] - sc[0] + ox
                 dy = tc[1] - sc[1] + oy
                 dz = tc[2] - sc[2] + oz
                 if anchor == "top":
-                    dy = (tb[1][1] - sb[0][1]) + oy
+                    dy = (tb[1][1] - sb[0][1]) + rel.clearance + oy
                 elif anchor == "bottom":
-                    dy = (tb[0][1] - sb[1][1]) + oy
+                    dy = (tb[0][1] - sb[1][1]) - rel.clearance + oy
                 elif anchor == "front":
-                    dz = (tb[1][2] - sb[0][2]) + oz
+                    dz = (tb[1][2] - sb[0][2]) + rel.clearance + oz
                 elif anchor == "back":
-                    dz = (tb[0][2] - sb[1][2]) + oz
+                    dz = (tb[0][2] - sb[1][2]) - rel.clearance + oz
                 elif anchor == "right":
-                    dx = (tb[1][0] - sb[0][0]) + ox
+                    dx = (tb[1][0] - sb[0][0]) + rel.clearance + ox
                 elif anchor == "left":
-                    dx = (tb[0][0] - sb[1][0]) + ox
-                src.apply_translation([dx, dy, dz])
+                    dx = (tb[0][0] - sb[1][0]) - rel.clearance + ox
+                _translate_src([dx, dy, dz])
 
-            elif r_type in {RelationshipType.INSIDE.value, RelationshipType.SURROUNDING.value}:
-                src.apply_translation([tc[0] - sc[0] + ox, tc[1] - sc[1] + oy, tc[2] - sc[2] + oz])
+            elif r_type in {
+                RelationshipType.INSIDE.value,
+                RelationshipType.SURROUNDING.value,
+                RelationshipType.INSERTED_INTO.value,
+                RelationshipType.CONCENTRIC_WITH.value,
+            }:
+                _translate_src([tc[0] - sc[0] + ox, tc[1] - sc[1] + oy, tc[2] - sc[2] + oz])
 
-            elif r_type == RelationshipType.SYMMETRICAL_WITH.value:
+            elif r_type == RelationshipType.ALIGNED_WITH.value:
+                axis = (rel.anchor or "xz").lower()
+                dx = (tc[0] - sc[0] + ox) if "x" in axis else ox
+                dy = (tc[1] - sc[1] + oy) if "y" in axis else oy
+                dz = (tc[2] - sc[2] + oz) if "z" in axis else oz
+                _translate_src([dx, dy, dz])
+
+            elif r_type in {RelationshipType.OFFSET_FROM.value, RelationshipType.SLIDES_ALONG.value}:
+                _translate_src([(tc[0] + ox) - sc[0], (tc[1] + oy) - sc[1], (tc[2] + oz) - sc[2]])
+
+            elif r_type in {RelationshipType.SYMMETRICAL_WITH.value, RelationshipType.MIRRORED_ACROSS.value}:
                 axis = (rel.mirror_axis or "x").lower()
                 target_pos = tc.copy()
                 if axis == "x":
                     target_pos[0] = -tc[0]
+                elif axis == "y":
+                    target_pos[1] = -tc[1]
                 elif axis == "z":
                     target_pos[2] = -tc[2]
-                src.apply_translation([target_pos[0] - sc[0] + ox, target_pos[1] - sc[1] + oy, target_pos[2] - sc[2] + oz])
+                _translate_src([target_pos[0] - sc[0] + ox, target_pos[1] - sc[1] + oy, target_pos[2] - sc[2] + oz])
 
             elif r_type in {
                 RelationshipType.ROTATED_RELATIVE_TO.value,
+                RelationshipType.ROTATES_AROUND.value,
                 RelationshipType.PERPENDICULAR_TO.value,
                 RelationshipType.PARALLEL_TO.value,
             }:
@@ -281,10 +493,12 @@ class AssemblyEngine:
                 if r_type == RelationshipType.PERPENDICULAR_TO.value and rx == 0.0 and ry == 0.0 and rz == 0.0:
                     ry = math.pi / 2.0
                 if rx != 0.0 or ry != 0.0 or rz != 0.0:
-                    center = (src.bounds[0] + src.bounds[1]) * 0.5
-                    src.apply_translation(-center)
-                    src.apply_transform(trimesh.transformations.euler_matrix(rx, ry, rz, axes="sxyz"))
-                    src.apply_translation(center)
+                    pivot = tc if r_type == RelationshipType.ROTATES_AROUND.value else sc
+                    rmat = trimesh.transformations.euler_matrix(rx, ry, rz, axes="sxyz")
+                    for m in src_group:
+                        m.apply_translation(-pivot)
+                        m.apply_transform(rmat)
+                        m.apply_translation(pivot)
 
     @classmethod
     def _apply_dimension_constraints(

@@ -316,3 +316,227 @@ async def process_external_mesh(
         metrics=metrics_summary,
         warnings=pipe_res.warnings,
     )
+
+
+# ------------------------------------------------------------------
+# GEM-07: Reusable Subassembly Catalog & Live Subassembly Builder
+# ------------------------------------------------------------------
+
+SUBASSEMBLY_CATALOG: List[Dict[str, Any]] = [
+    {"builder": "four_wheel_arrangement", "label": "Four-Wheel Arrangement", "category": "mechanical", "default_params": {"track_width": 1.5, "wheelbase": 1.9, "wheel_radius": 0.26}},
+    {"builder": "two_wheel_arrangement", "label": "Two-Wheel Arrangement", "category": "mechanical", "default_params": {"wheelbase": 1.4, "wheel_radius": 0.3}},
+    {"builder": "gear_assembly", "label": "Gear Assembly", "category": "mechanical", "default_params": {"outer_radius": 0.25, "thickness": 0.06}},
+    {"builder": "shaft_and_bearing_assembly", "label": "Shaft & Bearing", "category": "mechanical", "default_params": {"shaft_radius": 0.05, "shaft_length": 0.5}},
+    {"builder": "hinge_assembly", "label": "Hinge Assembly", "category": "mechanical", "default_params": {"width": 0.16, "height": 0.12}},
+    {"builder": "bracket_assembly", "label": "Mounting Bracket", "category": "mechanical", "default_params": {"size": 0.2}},
+    {"builder": "fastener_assembly", "label": "Fastener Bolt", "category": "mechanical", "default_params": {"radius": 0.025, "length": 0.12}},
+    {"builder": "linear_actuator_assembly", "label": "Linear Actuator", "category": "mechanical", "default_params": {"length": 1.2}},
+    {"builder": "pcb_assembly", "label": "PCB Module", "category": "electronics", "default_params": {"width": 0.24, "depth": 0.18}},
+    {"builder": "sensor_module", "label": "LiDAR / Sensor Module", "category": "electronics", "default_params": {"radius": 0.14, "height": 0.16}},
+    {"builder": "camera_module", "label": "Camera Module", "category": "electronics", "default_params": {"width": 0.16}},
+    {"builder": "display_module", "label": "Display Module", "category": "electronics", "default_params": {"width": 0.34, "height": 0.22}},
+    {"builder": "connector_assembly", "label": "Connector Assembly", "category": "electronics", "default_params": {}},
+    {"builder": "battery_pack", "label": "Battery Pack", "category": "electronics", "default_params": {"width": 0.42, "height": 0.22, "depth": 0.3}},
+    {"builder": "cooling_fan_assembly", "label": "Cooling Fan", "category": "electronics", "default_params": {"size": 0.22}},
+    {"builder": "rectangular_frame", "label": "Rectangular Frame", "category": "structural", "default_params": {"width": 1.4, "height": 1.2, "depth": 1.4}},
+    {"builder": "cylindrical_enclosure", "label": "Cylindrical Enclosure", "category": "structural", "default_params": {"radius": 0.25, "height": 0.4}},
+    {"builder": "mounting_platform", "label": "Mounting Platform", "category": "structural", "default_params": {"width": 0.8, "depth": 0.8}},
+    {"builder": "panel_assembly", "label": "Panel Assembly", "category": "structural", "default_params": {"width": 0.6, "height": 0.4}},
+    {"builder": "support_structure", "label": "Support Structure", "category": "structural", "default_params": {"height": 0.8}},
+]
+
+
+@router.get("/subassemblies", response_model=List[Dict[str, Any]])
+async def list_subassemblies():
+    """Returns available GEM-06 SubassemblyLibrary builders for interactive assembly editing."""
+    return SUBASSEMBLY_CATALOG
+
+
+@router.post("/subassemblies/build", response_model=Dict[str, Any])
+async def build_subassembly(payload: Dict[str, Any]):
+    """Builds a parameterized subassembly via SubassemblyLibrary and returns a hierarchical GLB."""
+    import base64
+    import uuid
+    from PIL import Image
+    from generation_engine import (
+        AssemblyEngine,
+        ObjectSpecification,
+        PipelineAdapter,
+        SubassemblyLibrary,
+        TransformSpec,
+    )
+
+    builder_name = str(payload.get("builder_name", "")).strip()
+    entry = next((item for item in SUBASSEMBLY_CATALOG if item["builder"] == builder_name), None)
+    if entry is None:
+        raise HTTPException(status_code=400, detail=f"Unknown subassembly builder '{builder_name}'.")
+
+    builder_fn = getattr(SubassemblyLibrary, builder_name, None)
+    if builder_fn is None:
+        raise HTTPException(status_code=500, detail=f"Builder '{builder_name}' not found.")
+
+    uid = uuid.uuid4().hex[:6]
+    asm_id = str(payload.get("assembly_id") or f"{builder_name}_{uid}")
+    name = str(payload.get("name") or f"{entry['label'].replace(' ', '')}_{uid}")
+    pos = tuple(float(x) for x in payload.get("position", [0.0, 0.0, 0.0]))
+    rot = tuple(float(x) for x in payload.get("rotation_deg", [0.0, 0.0, 0.0]))
+    raw_params = payload.get("params") or {}
+    allowed = set(entry["default_params"].keys())
+    safe_params = {k: float(v) for k, v in raw_params.items() if k in allowed and float(v) > 0.0}
+
+    sub_asm, sub_rels = builder_fn(
+        assembly_id=asm_id,
+        name=name,
+        transform=TransformSpec(position=pos, rotation_deg=rot),
+        **safe_params,
+    )
+    spec = ObjectSpecification(
+        object_name=name,
+        category=entry["category"],
+        prompt=f"Interactive subassembly {name}",
+        root_assembly=sub_asm,
+        relationships=sub_rels,
+    )
+    asm_res = AssemblyEngine.assemble(spec)
+    if not asm_res.success or asm_res.combined_mesh is None:
+        raise HTTPException(status_code=422, detail=f"Subassembly build failed: {'; '.join(asm_res.validation.errors)}")
+
+    neutral_tex = Image.new("RGB", (64, 64), (210, 214, 220))
+    glb_bytes = PipelineAdapter._export_multi_material_glb(
+        spec=spec,
+        component_meshes=asm_res.component_meshes,
+        procedural_tex=neutral_tex,
+        assembly=asm_res,
+    )
+    return {
+        "success": True,
+        "assembly_id": asm_id,
+        "name": name,
+        "poly_count": len(asm_res.combined_mesh.faces),
+        "vertex_count": len(asm_res.combined_mesh.vertices),
+        "hierarchy": asm_res.hierarchy_tree,
+        "glb_base64": base64.b64encode(glb_bytes).decode("ascii"),
+    }
+
+
+# ------------------------------------------------------------------
+# GEM-08: Real Computational Geometry Modeling Endpoints
+# ------------------------------------------------------------------
+
+
+@router.post("/modeling/boolean", response_model=Dict[str, Any])
+async def modeling_boolean(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.boolean_op(
+            glb_a_b64=str(payload.get("glb_a_base64", "")),
+            glb_b_b64=str(payload.get("glb_b_base64", "")),
+            operation=str(payload.get("operation", "union")),
+            result_name=str(payload.get("name", "boolean_result")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/slice", response_model=Dict[str, Any])
+async def modeling_slice(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.slice_mesh(
+            glb_b64=str(payload.get("glb_base64", "")),
+            plane_normal=payload.get("plane_normal", [0.0, 1.0, 0.0]),
+            plane_origin=payload.get("plane_origin", [0.0, 0.0, 0.0]),
+            keep=str(payload.get("keep", "positive")),
+            cap=bool(payload.get("cap", True)),
+            name=str(payload.get("name", "sliced_mesh")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/extrude", response_model=Dict[str, Any])
+async def modeling_extrude(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.extrude_faces(
+            glb_b64=str(payload.get("glb_base64", "")),
+            face_indices=list(payload.get("face_indices", [])),
+            distance=float(payload.get("distance", 0.1)),
+            name=str(payload.get("name", "extruded_mesh")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/inset", response_model=Dict[str, Any])
+async def modeling_inset(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.inset_faces(
+            glb_b64=str(payload.get("glb_base64", "")),
+            face_indices=list(payload.get("face_indices", [])),
+            inset_distance=float(payload.get("inset_distance", 0.05)),
+            name=str(payload.get("name", "inset_mesh")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/bevel", response_model=Dict[str, Any])
+async def modeling_bevel(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.bevel_edges(
+            glb_b64=str(payload.get("glb_base64", "")),
+            width=float(payload.get("width", 0.03)),
+            segments=int(payload.get("segments", 1)),
+            angle_threshold_deg=float(payload.get("angle_threshold_deg", 35.0)),
+            name=str(payload.get("name", "beveled_mesh")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/sketch-extrude", response_model=Dict[str, Any])
+async def modeling_sketch_extrude(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.sketch_extrude(
+            profile_2d=list(payload.get("profile_2d", [])),
+            plane=str(payload.get("plane", "XY")),
+            depth=float(payload.get("depth", 0.2)),
+            origin_3d=tuple(payload.get("origin_3d", [0.0, 0.0, 0.0])),
+            name=str(payload.get("name", "sketch_extrude")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/sketch-revolve", response_model=Dict[str, Any])
+async def modeling_sketch_revolve(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.sketch_revolve(
+            profile_2d=list(payload.get("profile_2d", [])),
+            plane=str(payload.get("plane", "XY")),
+            axis=str(payload.get("axis", "y")),
+            angle_deg=float(payload.get("angle_deg", 360.0)),
+            segments=int(payload.get("segments", 32)),
+            origin_3d=tuple(payload.get("origin_3d", [0.0, 0.0, 0.0])),
+            name=str(payload.get("name", "sketch_revolve")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.post("/modeling/sketch-sweep", response_model=Dict[str, Any])
+async def modeling_sketch_sweep(payload: Dict[str, Any]):
+    from modeling_engine import ModelingOperationError, ModelingOperations
+    try:
+        return ModelingOperations.sketch_sweep(
+            profile_2d=list(payload.get("profile_2d", [])),
+            path_3d=list(payload.get("path_3d", [])),
+            name=str(payload.get("name", "sketch_sweep")),
+        )
+    except ModelingOperationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

@@ -4,7 +4,7 @@ from typing import Callable, Awaitable, Optional, Dict, Any
 from .base import Base3DProvider
 from ..models.schemas import GenerationRequest, ProviderInfo
 from generation_engine import (
-    PromptInterpreter,
+    LocalLLMPlanner,
     GeometryPlanner,
     AssemblyEngine,
     PipelineAdapter,
@@ -48,13 +48,14 @@ class DemoProvider(Base3DProvider):
             await progress_callback(15, "Interpreting prompt into structured 3D specification...")
 
         t_interp0 = time.perf_counter()
-        spec = PromptInterpreter.interpret(
+        plan_res = LocalLLMPlanner.plan_with_fallback(
             prompt=request.prompt,
             style=request.style,
             poly_budget=request.poly_budget,
             symmetry=request.symmetry,
             raise_on_unsupported=True,
         )
+        spec = plan_res.spec
         interp_s = round(time.perf_counter() - t_interp0, 4)
 
         # 2. Geometry Planning
@@ -121,6 +122,12 @@ class DemoProvider(Base3DProvider):
             "assembly_bounds_extents": assembly.validation.extents,
             "collision_validation": assembly.collision_report.model_dump() if assembly.collision_report else None,
             "geometry_quality_report": assembly.quality_report.model_dump() if assembly.quality_report else None,
+            "llm_planner": {
+                "used_llm": plan_res.used_llm,
+                "runtime": plan_res.runtime,
+                "llm_latency_seconds": plan_res.llm_latency_seconds,
+                "fallback_reason": plan_res.fallback_reason,
+            },
             "timings": {
                 "prompt_interpretation_seconds": interp_s,
                 "geometry_planning_seconds": plan_s,

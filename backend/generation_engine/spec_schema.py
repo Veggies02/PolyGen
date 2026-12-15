@@ -62,6 +62,17 @@ class RelationshipType(str, Enum):
     PERPENDICULAR_TO = "perpendicular_to"
     SYMMETRICAL_WITH = "symmetrical_with"
     ROTATED_RELATIVE_TO = "rotated_relative_to"
+    MOUNTED_ON = "mounted_on"
+    FIXED_TO = "fixed_to"
+    ALIGNED_WITH = "aligned_with"
+    CONCENTRIC_WITH = "concentric_with"
+    OFFSET_FROM = "offset_from"
+    MIRRORED_ACROSS = "mirrored_across"
+    PARENT_OF = "parent_of"
+    CHILD_OF = "child_of"
+    ROTATES_AROUND = "rotates_around"
+    SLIDES_ALONG = "slides_along"
+    INSERTED_INTO = "inserted_into"
 
 
 class MaterialFinish(str, Enum):
@@ -163,13 +174,15 @@ class TransformSpec(BaseModel):
 class MaterialSpec(BaseModel):
     """Material, finish, and optical/surface PBR intent for a component."""
     name: str = "default_material"
-    category: str = "plastic"  # metal, brushed_aluminium, stainless_steel, painted_metal, plastic, wood, glass, rubber, ceramic, fabric, concrete, emissive
+    category: str = "plastic"  # metal, brushed_aluminium, stainless_steel, painted_metal, plastic, wood, glass, rubber, ceramic, fabric, concrete, emissive, perforated_grille
     finish: MaterialFinish = MaterialFinish.DEFAULT
     color_name: Optional[str] = None
     base_color_rgb: Tuple[float, float, float] = (0.62, 0.64, 0.68)
     metallic: float = Field(0.1, ge=0.0, le=1.0)
     roughness: float = Field(0.65, ge=0.0, le=1.0)
     opacity: float = Field(1.0, ge=0.05, le=1.0)
+    alpha_mode: Optional[str] = None  # None (auto), "OPAQUE", "MASK", "BLEND"
+    alpha_cutoff: float = Field(0.5, ge=0.0, le=1.0)
 
     @field_validator("base_color_rgb")
     @classmethod
@@ -199,9 +212,11 @@ class DimensionsSpec(BaseModel):
 
 class ComponentSpec(BaseModel):
     """Single procedural sub-part within a multi-component 3D assembly."""
+    id: Optional[str] = None
     name: str = Field(..., min_length=1)
     primitive: PrimitiveType
     material: MaterialSpec = Field(default_factory=MaterialSpec)
+    inherit_material: bool = False
     dimensions: DimensionsSpec = Field(default_factory=DimensionsSpec)
     transform: TransformSpec = Field(default_factory=TransformSpec)
     control_points: Optional[List[Tuple[float, float, float]]] = None
@@ -210,6 +225,10 @@ class ComponentSpec(BaseModel):
     attach_to: Optional[str] = None
     attach_point: Optional[str] = None
     use_relative_placement: bool = False
+    parent_id: Optional[str] = None
+    visible: bool = True
+    instance_of: Optional[str] = None
+    metadata: Dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_primitive_requirements(self) -> "ComponentSpec":
@@ -230,7 +249,7 @@ class ComponentSpec(BaseModel):
 
 
 class RelationshipSpec(BaseModel):
-    """Explicit structural attachment or spatial relationship between components."""
+    """Explicit structural attachment or spatial relationship between components or assemblies."""
     source: str
     target: str
     relation: str = RelationshipType.ATTACHED_TO.value
@@ -240,6 +259,25 @@ class RelationshipSpec(BaseModel):
     angle_deg: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     mirror_axis: Optional[str] = None  # "x" or "z"
     solve_position: bool = False
+
+
+class AssemblySpec(BaseModel):
+    """Hierarchical assembly node supporting nested child assemblies, components, local transforms, and material inheritance."""
+    id: str = Field(..., min_length=1)
+    name: str = Field(..., min_length=1)
+    parent_id: Optional[str] = None
+    transform: TransformSpec = Field(default_factory=TransformSpec)
+    material: Optional[MaterialSpec] = None
+    inherit_material: bool = False
+    material_overrides: Dict[str, MaterialSpec] = Field(default_factory=dict)
+    visible: bool = True
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    components: List[ComponentSpec] = Field(default_factory=list)
+    child_assemblies: List["AssemblySpec"] = Field(default_factory=list)
+
+
+NestedAssemblySpec = AssemblySpec
+AssemblySpec.model_rebuild()
 
 
 class ObjectSpecification(BaseModel):
@@ -264,29 +302,158 @@ class ObjectSpecification(BaseModel):
     feature_flags: Dict[str, Any] = Field(default_factory=dict)
     interpreted_features: Dict[str, Any] = Field(default_factory=dict)
     components: List[ComponentSpec] = Field(default_factory=list)
+    assemblies: List[AssemblySpec] = Field(default_factory=list)
+    root_assembly: Optional[AssemblySpec] = None
     relationships: List[RelationshipSpec] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)
 
+    def to_hierarchical(self) -> AssemblySpec:
+        """
+        Returns a unified hierarchical AssemblySpec tree, converting flat
+        ComponentSpec lists seamlessly when no explicit hierarchy is present.
+        """
+        if self.root_assembly is not None:
+            return self.root_assembly
+        if self.assemblies:
+            return AssemblySpec(
+                id=f"{self.object_name}_root",
+                name=self.object_name,
+                material=self.primary_material,
+                components=list(self.components),
+                child_assemblies=list(self.assemblies),
+                metadata={"category": self.category, "converted_from": "assemblies"},
+            )
+        return AssemblySpec(
+            id=f"{self.object_name}_root",
+            name=self.object_name,
+            material=self.primary_material,
+            components=list(self.components),
+            child_assemblies=[],
+            metadata={"category": self.category, "converted_from": "flat"},
+        )
+
+    def iter_all_components(self) -> List[ComponentSpec]:
+        """
+        Flattens all components across flat `components`, `assemblies`, and
+        `root_assembly`, preserving declaration order and deduplicating by name.
+        """
+        seen: set[str] = set()
+        ordered: List[ComponentSpec] = []
+
+        def _walk_asm(asm: AssemblySpec, inherited_mat: Optional[MaterialSpec], overrides: Dict[str, MaterialSpec]) -> None:
+            eff_mat = asm.material if asm.material is not None else (inherited_mat if asm.inherit_material else None)
+            merged_overrides = {**overrides, **asm.material_overrides}
+            for comp in asm.components:
+                if comp.name in seen:
+                    continue
+                seen.add(comp.name)
+                c = comp
+                if comp.name in merged_overrides:
+                    c = comp.model_copy(update={"material": merged_overrides[comp.name]})
+                elif comp.inherit_material and eff_mat is not None:
+                    c = comp.model_copy(update={"material": eff_mat})
+                if c.parent_id is None:
+                    c = c.model_copy(update={"parent_id": asm.id})
+                ordered.append(c)
+            for child in asm.child_assemblies:
+                _walk_asm(child, eff_mat, merged_overrides)
+
+        if self.root_assembly is not None:
+            _walk_asm(self.root_assembly, self.primary_material, {})
+        for asm in self.assemblies:
+            _walk_asm(asm, self.primary_material, {})
+        for comp in self.components:
+            if comp.name not in seen:
+                seen.add(comp.name)
+                ordered.append(comp)
+        return ordered
+
     def validate_for_construction(self) -> None:
-        """Validates that the spec is supported, non-empty, and internally consistent."""
+        """Validates that the spec is supported, non-empty, acyclic, and internally consistent."""
         if not self.is_supported:
             raise UnsupportedPromptError(
                 self.prompt,
                 self.unsupported_reason or "Object family not supported.",
                 self.supported_families,
             )
-        if not self.components:
+
+        # Validate hierarchical assembly graph (unique IDs, parent_id existence, cycle detection)
+        asm_nodes: Dict[str, AssemblySpec] = {}
+        parent_edges: Dict[str, Optional[str]] = {}
+
+        def _register_asm(asm: AssemblySpec, expected_parent: Optional[str]) -> None:
+            if asm.id in asm_nodes:
+                raise SpecificationValidationError(
+                    f"Duplicate assembly id '{asm.id}' in '{self.object_name}'."
+                )
+            asm_nodes[asm.id] = asm
+            parent_edges[asm.id] = asm.parent_id if asm.parent_id is not None else expected_parent
+            for child in asm.child_assemblies:
+                _register_asm(child, asm.id)
+
+        if self.root_assembly is not None:
+            _register_asm(self.root_assembly, None)
+        for asm in self.assemblies:
+            _register_asm(asm, asm.parent_id)
+
+        # Missing parent check
+        for aid, pid in parent_edges.items():
+            if pid is not None and pid not in asm_nodes:
+                raise SpecificationValidationError(
+                    f"Assembly '{aid}' references missing parent_id '{pid}'."
+                )
+
+        # Circular parent-reference check
+        for aid in asm_nodes:
+            visited: set[str] = set()
+            cur: Optional[str] = aid
+            while cur is not None:
+                if cur in visited:
+                    raise SpecificationValidationError(
+                        f"Circular parent reference detected involving assembly '{cur}'."
+                    )
+                visited.add(cur)
+                cur = parent_edges.get(cur)
+
+        # Check component names for duplicates within flat list and within assembly trees
+        flat_names = [c.name for c in self.components]
+        if len(flat_names) != len(set(flat_names)):
+            raise SpecificationValidationError(
+                f"Duplicate component names detected in '{self.object_name}': {flat_names}"
+            )
+
+        tree_names: List[str] = []
+
+        def _collect_tree_names(asm: AssemblySpec) -> None:
+            tree_names.extend(c.name for c in asm.components)
+            for child in asm.child_assemblies:
+                _collect_tree_names(child)
+
+        if self.root_assembly is not None:
+            _collect_tree_names(self.root_assembly)
+        for asm in self.assemblies:
+            _collect_tree_names(asm)
+        if len(tree_names) != len(set(tree_names)):
+            raise SpecificationValidationError(
+                f"Duplicate component names detected in '{self.object_name}': {tree_names}"
+            )
+
+        all_comps = self.iter_all_components()
+        if not all_comps:
             raise SpecificationValidationError(
                 f"ObjectSpecification for '{self.object_name}' has no components."
             )
-        names = [c.name for c in self.components]
-        if len(names) != len(set(names)):
-            raise SpecificationValidationError(
-                f"Duplicate component names detected in '{self.object_name}': {names}"
-            )
-        name_set = set(names)
+        names = [c.name for c in all_comps]
+        valid_targets = set(names) | set(asm_nodes.keys()) | {a.name for a in asm_nodes.values()}
+        for comp in all_comps:
+            if comp.parent_id is not None and asm_nodes and comp.parent_id not in asm_nodes:
+                # Allow parent_id only if it references a valid assembly when assemblies are defined
+                if comp.parent_id != f"{self.object_name}_root":
+                    raise SpecificationValidationError(
+                        f"Component '{comp.name}' references missing parent_id '{comp.parent_id}'."
+                    )
         for rel in self.relationships:
-            if rel.source not in name_set or rel.target not in name_set:
+            if rel.source not in valid_targets or rel.target not in valid_targets:
                 raise SpecificationValidationError(
-                    f"Relationship '{rel.source} -> {rel.target}' references unknown component."
+                    f"Relationship '{rel.source} -> {rel.target}' references unknown component or assembly."
                 )

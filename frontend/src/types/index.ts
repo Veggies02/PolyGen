@@ -233,3 +233,59 @@ export interface TextureStyleInfo {
   description: string;
 }
 
+export interface MaterialEditProps {
+  colorHex: string;
+  metallic: number;
+  roughness: number;
+  opacity: number;
+  transparent: boolean;
+}
+
+export interface SceneHierarchyNode {
+  id: string;
+  name: string;
+  nodeType: 'assembly' | 'component';
+  parentId?: string | null;
+  visible: boolean;
+  materialName?: string;
+  materialProps?: MaterialEditProps;
+  dimensions?: [number, number, number];
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+  scale?: [number, number, number];
+  children: SceneHierarchyNode[];
+}
+
+export interface SubassemblyCatalogItem {
+  builder: string;
+  label: string;
+  category: string;
+  default_params: Record<string, number>;
+}
+
+export interface SubassemblyBuildResponse {
+  success: boolean;
+  assembly_id: string;
+  name: string;
+  poly_count: number;
+  vertex_count: number;
+  glb_base64: string;
+}
+
+export interface SceneEditorBridge {
+  setNodeTransform: (nodeId: string, transform: TransformData) => void;
+  setNodeMaterial: (nodeId: string, material: MaterialEditProps, applyToSubtree?: boolean) => void;
+  addSubassemblyGlb: (parentId: string | null, glbBase64: string) => Promise<SceneHierarchyNode | null>;
+  removeNode: (nodeId: string) => SceneHierarchyNode | null;
+  restoreNode: (nodeId: string) => SceneHierarchyNode | null;
+  getLiveHierarchyTree: () => SceneHierarchyNode | null;
+  duplicateNode: (nodeId: string, offset?: [number, number, number]) => SceneHierarchyNode | null;
+  mirrorNode: (nodeId: string, axis: 'x' | 'y' | 'z', space: 'local' | 'world') => SceneHierarchyNode | null;
+  exportNodeGlbBase64: (nodeId: string) => Promise<string | null>;
+  replaceNodeGeometryFromGlb: (
+    nodeId: string,
+    glbBase64: string
+  ) => Promise<{ tree: SceneHierarchyNode | null; prevGeoKey: string; nextGeoKey: string }>;
+  restoreGeometrySnapshot: (nodeId: string, geoKey: string) => SceneHierarchyNode | null;
+}
+

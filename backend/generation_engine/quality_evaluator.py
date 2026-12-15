@@ -20,6 +20,11 @@ from .spec_schema import ComponentSpec, ObjectSpecification, RelationshipSpec
 class CollisionPair(BaseModel):
     component_a: str
     component_b: str
+    collision_type: str = "solid_intersection"  # hollow_solid_intersection, embedded_thin_part, solid_intersection
+    intersection_severity: str = "medium"  # low, medium, high
+    detection_method: str = "aabb_broad_phase+narrow_phase_proximity"
+    is_intentional: bool = False
+    suggested_correction: str = ""
     penetration_depth: List[float]
     overlap_ratio: float
     reason: str
@@ -82,13 +87,14 @@ class QualityEvaluator:
         component_meshes: Dict[str, trimesh.Trimesh],
     ) -> CollisionValidationReport:
         t0 = time.perf_counter()
-        comp_map = {c.name: c for c in spec.components}
-        names = [c.name for c in spec.components if c.name in component_meshes]
+        all_comps = spec.iter_all_components()
+        comp_map = {c.name: c for c in all_comps}
+        names = [c.name for c in all_comps if c.name in component_meshes]
 
         # Build relationship adjacency
         adj: Dict[str, Set[str]] = {n: set() for n in names}
         related_pairs: Set[Tuple[str, str]] = set()
-        for c in spec.components:
+        for c in all_comps:
             if c.attach_to and c.attach_to in adj and c.name in adj:
                 adj[c.name].add(c.attach_to)
                 adj[c.attach_to].add(c.name)
@@ -118,7 +124,15 @@ class QualityEvaluator:
         floating: List[str] = []
         checked_rel: Set[Tuple[str, str]] = set()
         for rel in spec.relationships:
-            if rel.relation in {"parallel_to", "symmetrical_with"}:
+            if rel.relation in {
+                "parallel_to",
+                "symmetrical_with",
+                "mirrored_across",
+                "aligned_with",
+                "offset_from",
+                "parent_of",
+                "child_of",
+            }:
                 continue
             pair = tuple(sorted((rel.source, rel.target)))
             if pair in checked_rel:
@@ -161,28 +175,65 @@ class QualityEvaluator:
                 else:
                     thresh = 0.40
 
+                pa = comp_map[na].primitive.value
+                pb = comp_map[nb].primitive.value
+                has_hollow_or_torus = (pa in cls.HOLLOW_PRIMITIVES or pb in cls.HOLLOW_PRIMITIVES)
+
+                # Shape-aware broad-phase threshold: curved/hollow parts (e.g. torus-cylinder)
+                # or unrelated partial intersections can have a low AABB volume overlap ratio.
+                if not adj[na].intersection(adj[nb]):
+                    effective_thresh = 0.08 if has_hollow_or_torus else 0.12
+                    min_pen_floor = 0.015
+                else:
+                    effective_thresh = thresh
+                    min_pen_floor = 1e-4
+
                 overlap, pen = cls._aabb_overlap_ratio(ma.bounds, mb.bounds)
-                if overlap > thresh and min(pen) > 0.05:
-                    # Avoid AABB false positives when a component sits inside a hollow ring/frame
-                    pa = comp_map[na].primitive.value
-                    pb = comp_map[nb].primitive.value
-                    if pa in cls.HOLLOW_PRIMITIVES or pb in cls.HOLLOW_PRIMITIVES:
+                if overlap > effective_thresh and float(np.min(pen)) > min_pen_floor:
+                    col_type = "solid_intersection"
+                    method = "aabb_broad_phase+overlap_ratio"
+
+                    if has_hollow_or_torus:
                         hollow_m, other_m = (ma, mb) if pa in cls.HOLLOW_PRIMITIVES else (mb, ma)
-                        # Pure-NumPy check: if all vertices of other_m are well separated from
-                        # hollow_m's shell vertices, it sits cleanly inside the hollow opening.
-                        pts_o = other_m.vertices[: min(60, len(other_m.vertices))]
-                        pts_h = hollow_m.vertices[: min(240, len(hollow_m.vertices))]
-                        if len(pts_o) > 0 and len(pts_h) > 0:
-                            d_mat = np.linalg.norm(pts_o[:, None, :] - pts_h[None, :, :], axis=2)
-                            if float(np.min(d_mat)) > 0.04:
+                        if cls._is_safely_nested_in_hollow(hollow_m, other_m):
+                            continue
+                        if not cls._narrow_phase_proximity_hit(hollow_m, other_m):
+                            continue
+                        if {pa, pb} == {"torus", "cylinder"}:
+                            col_type = "torus_cylinder_intersection"
+                            method = "aabb_broad_phase+torus_cylinder_narrow_phase"
+                        elif "torus" in {pa, pb}:
+                            col_type = "torus_solid_intersection"
+                            method = "aabb_broad_phase+torus_narrow_phase"
+                        else:
+                            col_type = "hollow_solid_intersection"
+                            method = "aabb_broad_phase+hollow_surface_containment"
+                    else:
+                        if not adj[na].intersection(adj[nb]) and overlap < 0.45:
+                            if not cls._narrow_phase_proximity_hit(ma, mb, max_dist=0.14):
                                 continue
+                        if float(np.min(pen)) <= 0.05:
+                            col_type = "embedded_thin_part"
+                            method = "aabb_broad_phase+thin_part_containment"
+                        elif not adj[na].intersection(adj[nb]) and overlap < 0.45:
+                            method = "aabb_broad_phase+proximity_narrow_phase"
+
+                    severity = "high" if overlap >= 0.75 else ("medium" if overlap >= 0.50 else "low")
                     unintended.append(
                         CollisionPair(
                             component_a=na,
                             component_b=nb,
+                            collision_type=col_type,
+                            intersection_severity=severity,
+                            detection_method=method,
+                            is_intentional=False,
+                            suggested_correction=(
+                                f"Separate '{na}' and '{nb}' along the minimum penetration axis "
+                                f"or declare an explicit attachment relationship if intentional."
+                            ),
                             penetration_depth=[round(float(x), 4) for x in pen],
                             overlap_ratio=round(float(overlap), 4),
-                            reason=f"Unrelated components '{na}' and '{nb}' intersect heavily (overlap={overlap:.2f}).",
+                            reason=f"Unrelated components '{na}' and '{nb}' intersect ({col_type}, overlap={overlap:.2f}).",
                         )
                     )
 
@@ -271,6 +322,55 @@ class QualityEvaluator:
             visual_resemblance_status="requires_visual_inspection",
             evaluation_time_seconds=round(time.perf_counter() - t0, 4),
         )
+
+    @staticmethod
+    def _is_safely_nested_in_hollow(hollow_m: trimesh.Trimesh, other_m: trimesh.Trimesh) -> bool:
+        """
+        Determines whether `other_m` sits cleanly inside the open cavity of `hollow_m`
+        without intersecting `hollow_m`'s solid wall.
+        """
+        hb = hollow_m.bounds
+        ob = other_m.bounds
+        # If other_m is larger than hollow_m on 2+ axes, it cannot be nested inside the cavity
+        larger_axes = int(np.sum((ob[1] - ob[0]) >= (hb[1] - hb[0]) * 0.90))
+        if larger_axes >= 2:
+            return False
+
+        # Check whether any hollow triangle centroids fall inside other_m's AABB
+        h_centers = hollow_m.triangles_center
+        if len(h_centers) > 0:
+            inside_other = np.all((h_centers >= ob[0] - 1e-4) & (h_centers <= ob[1] + 1e-4), axis=1)
+            if np.any(inside_other):
+                return False
+
+        # Check vertex/centroid proximity between hollow_m and other_m
+        pts_o = other_m.vertices[: min(80, len(other_m.vertices))]
+        pts_h = hollow_m.vertices[: min(240, len(hollow_m.vertices))]
+        if len(pts_o) > 0 and len(pts_h) > 0:
+            d_mat = np.linalg.norm(pts_o[:, None, :] - pts_h[None, :, :], axis=2)
+            if float(np.min(d_mat)) <= 0.03:
+                return False
+        return True
+
+    @staticmethod
+    def _narrow_phase_proximity_hit(mesh_a: trimesh.Trimesh, mesh_b: trimesh.Trimesh, max_dist: float = 0.14) -> bool:
+        """
+        Narrow-phase check confirming actual surface proximity/penetration between
+        two components whose AABBs overlap, avoiding false positives when AABBs overlap
+        in empty space (pure NumPy, no rtree dependency).
+        """
+        pts_a = np.vstack([mesh_a.vertices, mesh_a.triangles_center])[:260]
+        pts_b = np.vstack([mesh_b.vertices, mesh_b.triangles_center])[:260]
+        if len(pts_a) == 0 or len(pts_b) == 0:
+            return False
+        bb_b = mesh_b.bounds
+        in_b = np.all((pts_a >= bb_b[0] - 1e-3) & (pts_a <= bb_b[1] + 1e-3), axis=1)
+        bb_a = mesh_a.bounds
+        in_a = np.all((pts_b >= bb_a[0] - 1e-3) & (pts_b <= bb_a[1] + 1e-3), axis=1)
+        if not (np.any(in_b) or np.any(in_a)):
+            return False
+        d_mat = np.linalg.norm(pts_a[:, None, :] - pts_b[None, :, :], axis=2)
+        return float(np.min(d_mat)) <= max_dist
 
     @staticmethod
     def _aabb_gap(b1: np.ndarray, b2: np.ndarray) -> float:
