@@ -12,7 +12,15 @@ import type {
   SceneHierarchyNode,
   MaterialEditProps,
   SceneEditorBridge,
+  ProjectSummary,
+  SaveStatus,
 } from './types';
+import {
+  clearRecoverySnapshot,
+  loadRecoverySnapshot,
+  saveRecoverySnapshot,
+  type RecoverySnapshot,
+} from './utils/projectRecovery';
 import {
   createEmptyHistory,
   pushEditAction,
@@ -28,6 +36,44 @@ import type {
 } from './modeling/modelingTypes';
 import { createEmptySubSelection } from './modeling/meshSelection';
 import { modelingApi } from './modeling/modelingOperations';
+import type {
+  ModifierType,
+  ParametricComponentState,
+  ParametricPrimitiveType,
+} from './modeling/modifiers/modifierTypes';
+import { getDefaultParamsForPrimitive } from './modeling/modifiers/parametricPrimitives';
+import {
+  addModifierToStack,
+  removeModifierFromStack,
+  reorderModifierInStack,
+  toggleModifierInStack,
+  updateModifierParamsInStack,
+} from './modeling/modifiers/modifierStack';
+import {
+  evaluateParametricComponent,
+  resolveParametricDependencies,
+} from './modeling/modifiers/modifierEvaluator';
+import type { SketchDocument, SketchPlane } from './modeling/sketches/sketchTypes';
+import { createSketchDocument } from './modeling/sketches/sketchManager';
+import { extractClosedProfilesMeters } from './modeling/sketches/sketchGeometry';
+import type { FeatureRecord } from './modeling/features/featureTypes';
+import { toggleFeatureSuppression, validateFeatureReferences } from './modeling/features/featureHistory';
+import { SketchEditorOverlay } from './components/studio/SketchEditorOverlay';
+import type {
+  EvaluatedMaterialResult,
+  GraphValidationResult,
+  MaterialAssignmentMap,
+  MaterialGraph,
+} from './materials/materialTypes';
+import { createDefaultMaterialGraph } from './materials/materialGraph';
+import { MaterialGraphEvaluator } from './materials/materialEvaluator';
+import { validateMaterialGraph } from './materials/materialValidation';
+import { compileToThreeMaterial } from './materials/materialCompiler';
+import {
+  deserializeMaterialsState,
+  serializeMaterialsState,
+} from './materials/materialSerialization';
+import { MaterialWorkspace } from './components/materials/MaterialWorkspace';
 import { api } from './api/client';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
@@ -41,6 +87,7 @@ import { RenderStudioModal } from './components/studio/RenderStudioModal';
 import { DashboardView } from './components/dashboard/DashboardView';
 import { AssetGalleryView } from './components/gallery/AssetGalleryView';
 import { PromptLabView } from './components/studio/PromptLabView';
+import { ProjectBrowserView } from './components/projects/ProjectBrowserView';
 import { 
   CommandPaletteModal, 
   ConfigApiModal, 
@@ -58,7 +105,7 @@ import {
 } from 'lucide-react';
 
 export const App: React.FC = () => {
-  const [currentView, setCurrentView] = useState<'dashboard' | 'studio' | 'gallery' | 'promptlab'>('dashboard');
+  const [currentView, setCurrentView] = useState<'dashboard' | 'studio' | 'gallery' | 'promptlab' | 'projects'>('dashboard');
   const [assets, setAssets] = useState<Asset[]>([]);
   const [activeAsset, setActiveAsset] = useState<Asset | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[]>([]);
@@ -141,6 +188,620 @@ export const App: React.FC = () => {
   const [hiddenNodeIds, setHiddenNodeIds] = useState<Record<string, boolean>>({});
   const [editHistory, setEditHistory] = useState<EditHistoryState>(() => createEmptyHistory());
   const editorBridgeRef = useRef<SceneEditorBridge | null>(null);
+
+  // GEM-09 Native Project & Autosave/Recovery State
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [activeProjectName, setActiveProjectName] = useState<string>('Untitled Project');
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
+  const [recoverySession, setRecoverySession] = useState<RecoverySnapshot | null>(() => loadRecoverySnapshot());
+
+  // GEM-10 Parametric & Non-Destructive Modifier State
+  const [parametricStates, setParametricStates] = useState<Record<string, ParametricComponentState>>({});
+  const [evalStatus, setEvalStatus] = useState<'idle' | 'evaluating' | 'cached' | 'error'>('idle');
+  const [evalError, setEvalError] = useState<string | null>(null);
+  const evalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // GEM-11 CAD Sketching & Feature History State
+  const [sketches, setSketches] = useState<Record<string, SketchDocument>>({});
+  const [activeSketchId, setActiveSketchId] = useState<string | null>(null);
+  const [featureHistory, setFeatureHistory] = useState<FeatureRecord[]>([]);
+
+  // GEM-12 Procedural Materials & Visual Node Editor State
+  const initialDefaultMat = useRef<MaterialGraph>(createDefaultMaterialGraph('Default PBR', 'mat_default'));
+  const [materials, setMaterials] = useState<Record<string, MaterialGraph>>(() => ({
+    [initialDefaultMat.current.id]: initialDefaultMat.current,
+  }));
+  const [activeMaterialId, setActiveMaterialId] = useState<string | null>(
+    () => initialDefaultMat.current.id
+  );
+  const [materialAssignments, setMaterialAssignments] = useState<MaterialAssignmentMap>({
+    byNodeId: {},
+  });
+  const [isMaterialWorkspaceOpen, setIsMaterialWorkspaceOpen] = useState(false);
+  const materialEvaluatorRef = useRef<MaterialGraphEvaluator>(new MaterialGraphEvaluator());
+  const compiledThreeMatsRef = useRef<Map<string, any>>(new Map());
+  const [matGraphHistory, setMatGraphHistory] = useState<{
+    past: Record<string, MaterialGraph>[];
+    future: Record<string, MaterialGraph>[];
+  }>({ past: [], future: [] });
+
+  const validationByMaterial = React.useMemo(() => {
+    const out: Record<string, GraphValidationResult> = {};
+    for (const [id, g] of Object.entries(materials)) {
+      out[id] = validateMaterialGraph(g);
+    }
+    return out;
+  }, [materials]);
+
+  const evaluatedMaterials = React.useMemo(() => {
+    const out: Record<string, EvaluatedMaterialResult> = {};
+    for (const [id, g] of Object.entries(materials)) {
+      out[id] = materialEvaluatorRef.current.evaluate(
+        g,
+        g.previewSettings?.resolution || 256
+      );
+    }
+    return out;
+  }, [materials]);
+
+  // Apply assigned procedural materials to live Three.js nodes (debounced, without scene rebuild)
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      const bridge = editorBridgeRef.current;
+      if (!bridge) return;
+      for (const [nodeId, matId] of Object.entries(materialAssignments.byNodeId)) {
+        const ev = evaluatedMaterials[matId];
+        if (!ev || !ev.valid) continue;
+        const existingThreeMat = compiledThreeMatsRef.current.get(matId);
+        const compiled = compileToThreeMaterial(ev, existingThreeMat);
+        compiledThreeMatsRef.current.set(matId, compiled);
+        bridge.applyProceduralMaterial(nodeId, compiled, false);
+      }
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [evaluatedMaterials, materialAssignments]);
+
+  const handleUpdateMaterialGraph = useCallback(
+    (materialId: string, next: MaterialGraph, recordHistory = true) => {
+      setMaterials((prev) => {
+        if (recordHistory) {
+          setMatGraphHistory((h) => ({
+            past: [...h.past.slice(-24), prev],
+            future: [],
+          }));
+        }
+        return { ...prev, [materialId]: next };
+      });
+      setIsDirty(true);
+      setSaveStatus('unsaved');
+    },
+    []
+  );
+
+  const handleUndoMaterialGraph = useCallback(() => {
+    setMatGraphHistory((h) => {
+      if (h.past.length === 0) return h;
+      const previous = h.past[h.past.length - 1];
+      setMaterials((cur) => {
+        setMatGraphHistory((inner) => ({
+          past: inner.past.slice(0, -1),
+          future: [cur, ...inner.future.slice(0, 24)],
+        }));
+        return previous;
+      });
+      return h;
+    });
+  }, []);
+
+  const handleRedoMaterialGraph = useCallback(() => {
+    setMatGraphHistory((h) => {
+      if (h.future.length === 0) return h;
+      const next = h.future[0];
+      setMaterials((cur) => {
+        setMatGraphHistory((inner) => ({
+          past: [...inner.past.slice(-24), cur],
+          future: inner.future.slice(1),
+        }));
+        return next;
+      });
+      return h;
+    });
+  }, []);
+
+  const handleAssignMaterialToNode = useCallback(
+    (nodeId: string, materialId: string, applyToSubtree: boolean) => {
+      const ev = evaluatedMaterials[materialId];
+      if (ev && ev.valid) {
+        const existingThreeMat = compiledThreeMatsRef.current.get(materialId);
+        const compiled = compileToThreeMaterial(ev, existingThreeMat);
+        compiledThreeMatsRef.current.set(materialId, compiled);
+        editorBridgeRef.current?.applyProceduralMaterial(nodeId, compiled, applyToSubtree);
+      }
+
+      setMaterialAssignments((prev) => {
+        const nextByNode = { ...prev.byNodeId, [nodeId]: materialId };
+        if (applyToSubtree && hierarchyTree) {
+          const collectIds = (n: SceneHierarchyNode, active: boolean) => {
+            const matched = active || n.id === nodeId;
+            if (matched) nextByNode[n.id] = materialId;
+            n.children.forEach((c) => collectIds(c, matched));
+          };
+          collectIds(hierarchyTree, false);
+        }
+        return { byNodeId: nextByNode };
+      });
+      setIsDirty(true);
+      setSaveStatus('unsaved');
+    },
+    [evaluatedMaterials, hierarchyTree]
+  );
+
+  const handleCreateSketch = useCallback((plane: SketchPlane) => {
+    const count = Object.keys(sketches).length + 1;
+    const sk = createSketchDocument(`Sketch_${count}`, plane, 10);
+    setSketches((prev) => ({ ...prev, [sk.id]: sk }));
+    setFeatureHistory((prev) => [
+      ...prev,
+      {
+        id: `feat_sk_${sk.id}`,
+        name: `${sk.name} (${plane})`,
+        type: 'sketch',
+        sketchId: sk.id,
+        params: { plane },
+        dependencies: [],
+        status: 'valid',
+        visible: true,
+        suppressed: false,
+      },
+    ]);
+    setActiveSketchId(sk.id);
+    setIsDirty(true);
+    setSaveStatus('unsaved');
+  }, [sketches]);
+
+  const handleToggleSketchVisibility = useCallback((sketchId: string) => {
+    setSketches((prev) => {
+      const sk = prev[sketchId];
+      if (!sk) return prev;
+      return { ...prev, [sketchId]: { ...sk, visible: !sk.visible } };
+    });
+  }, []);
+
+  const handleSketchExtrude = useCallback(async (sketchId: string, depth: number) => {
+    const sk = sketches[sketchId];
+    if (!sk) return;
+    const profiles = extractClosedProfilesMeters(sk);
+    if (profiles.length === 0) {
+      throw new Error('Sketch has no closed profile to extrude.');
+    }
+    const res = await modelingApi.sketchExtrude(profiles[0], sk.plane, depth, sk.origin3D, `${sk.name}_Extrude`);
+    const tree = await editorBridgeRef.current?.addSubassemblyGlb(null, res.glb_base64);
+    if (tree) setHierarchyTree(tree);
+    setFeatureHistory((prev) => [
+      ...prev,
+      {
+        id: `feat_ext_${Date.now().toString(36)}`,
+        name: `Extrude (${sk.name}, ${depth}m)`,
+        type: 'extrude',
+        sketchId,
+        params: { depth, plane: sk.plane },
+        dependencies: [`feat_sk_${sketchId}`],
+        status: 'valid',
+        visible: true,
+        suppressed: false,
+      },
+    ]);
+    setIsDirty(true);
+    setSaveStatus('unsaved');
+  }, [sketches]);
+
+  const handleSketchRevolve = useCallback(async (sketchId: string, axis: 'x' | 'y', angleDeg: number) => {
+    const sk = sketches[sketchId];
+    if (!sk) return;
+    const profiles = extractClosedProfilesMeters(sk);
+    if (profiles.length === 0) {
+      throw new Error('Sketch has no closed profile to revolve.');
+    }
+    const res = await modelingApi.sketchRevolve(profiles[0], sk.plane, axis, angleDeg, 32, sk.origin3D, `${sk.name}_Revolve`);
+    const tree = await editorBridgeRef.current?.addSubassemblyGlb(null, res.glb_base64);
+    if (tree) setHierarchyTree(tree);
+    setFeatureHistory((prev) => [
+      ...prev,
+      {
+        id: `feat_rev_${Date.now().toString(36)}`,
+        name: `Revolve (${sk.name}, ${angleDeg}°)`,
+        type: 'revolve',
+        sketchId,
+        params: { axis, angleDeg },
+        dependencies: [`feat_sk_${sketchId}`],
+        status: 'valid',
+        visible: true,
+        suppressed: false,
+      },
+    ]);
+    setIsDirty(true);
+    setSaveStatus('unsaved');
+  }, [sketches]);
+
+  const handleSketchSweep = useCallback(async (sketchId: string) => {
+    const sk = sketches[sketchId];
+    if (!sk) return;
+    const profiles = extractClosedProfilesMeters(sk);
+    if (profiles.length === 0) {
+      throw new Error('Sketch has no closed profile to sweep.');
+    }
+    const path3d: Array<[number, number, number]> = [
+      [0, 0, 0],
+      [0, 0.25, 0.15],
+      [0, 0.5, 0.0],
+    ];
+    const res = await modelingApi.sketchSweep(profiles[0], path3d, `${sk.name}_Sweep`);
+    const tree = await editorBridgeRef.current?.addSubassemblyGlb(null, res.glb_base64);
+    if (tree) setHierarchyTree(tree);
+    setFeatureHistory((prev) => [
+      ...prev,
+      {
+        id: `feat_swp_${Date.now().toString(36)}`,
+        name: `Sweep (${sk.name})`,
+        type: 'sweep',
+        sketchId,
+        params: { pathPoints: path3d.length },
+        dependencies: [`feat_sk_${sketchId}`],
+        status: 'valid',
+        visible: true,
+        suppressed: false,
+      },
+    ]);
+    setIsDirty(true);
+    setSaveStatus('unsaved');
+  }, [sketches]);
+
+  const handleToggleFeatureSuppression = useCallback((featureId: string) => {
+    setFeatureHistory((prev) => validateFeatureReferences(toggleFeatureSuppression(prev, featureId), sketches));
+  }, [sketches]);
+
+  const scheduleParametricEval = useCallback((
+    nodeId: string,
+    nextStates: Record<string, ParametricComponentState>
+  ) => {
+    if (evalTimerRef.current) clearTimeout(evalTimerRef.current);
+    setEvalStatus('evaluating');
+    setEvalError(null);
+    evalTimerRef.current = setTimeout(async () => {
+      try {
+        const target = nextStates[nodeId];
+        if (!target) return;
+        const baseGeo = editorBridgeRef.current?.getNodeBaseGeometry(nodeId);
+        const res = await evaluateParametricComponent(target, baseGeo || undefined);
+        if (res.cancelled) return;
+        const snap = editorBridgeRef.current?.applyEvaluatedGeometry(nodeId, res.geometry, false);
+        if (snap) setHierarchyTree(snap);
+        setEvalStatus(res.fromCache ? 'cached' : 'idle');
+        setIsDirty(true);
+        setSaveStatus('unsaved');
+      } catch (err: any) {
+        setEvalStatus('error');
+        setEvalError(err?.message || 'Parametric evaluation failed');
+      }
+    }, 180);
+  }, []);
+
+  const handleInitParametric = useCallback((nodeId: string, primitive: ParametricPrimitiveType) => {
+    const defaults = getDefaultParamsForPrimitive(primitive);
+    const created: ParametricComponentState = {
+      componentId: nodeId,
+      primitive,
+      parameters: { ...defaults },
+      defaultParameters: { ...defaults },
+      units: 'm',
+      dependencies: [],
+      modifiers: [],
+      appliedModifiers: [],
+      dirty: false,
+    };
+    setParametricStates((prev) => {
+      const next = { ...prev, [nodeId]: created };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleUpdateParametricParam = useCallback((nodeId: string, key: string, value: number) => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const updatedNode: ParametricComponentState = {
+        ...cur,
+        parameters: { ...cur.parameters, [key]: value },
+        dirty: true,
+      };
+      const withDeps = resolveParametricDependencies({ ...prev, [nodeId]: updatedNode }, nodeId);
+      scheduleParametricEval(nodeId, withDeps);
+      // Also evaluate any dirty dependent components
+      for (const [cid, st] of Object.entries(withDeps)) {
+        if (cid !== nodeId && st.dirty) {
+          scheduleParametricEval(cid, withDeps);
+        }
+      }
+      return withDeps;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleResetParametricParams = useCallback((nodeId: string) => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const next = {
+        ...prev,
+        [nodeId]: { ...cur, parameters: { ...cur.defaultParameters }, dirty: true },
+      };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleAddModifier = useCallback((nodeId: string, type: ModifierType) => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const next = {
+        ...prev,
+        [nodeId]: { ...cur, modifiers: addModifierToStack(cur.modifiers, type), dirty: true },
+      };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleRemoveModifier = useCallback((nodeId: string, modId: string) => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const next = {
+        ...prev,
+        [nodeId]: { ...cur, modifiers: removeModifierFromStack(cur.modifiers, modId), dirty: true },
+      };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleToggleModifier = useCallback((nodeId: string, modId: string) => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const next = {
+        ...prev,
+        [nodeId]: { ...cur, modifiers: toggleModifierInStack(cur.modifiers, modId), dirty: true },
+      };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleReorderModifier = useCallback((nodeId: string, modId: string, dir: 'up' | 'down') => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const next = {
+        ...prev,
+        [nodeId]: { ...cur, modifiers: reorderModifierInStack(cur.modifiers, modId, dir), dirty: true },
+      };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleUpdateModifierParams = useCallback((nodeId: string, modId: string, params: Record<string, any>) => {
+    setParametricStates((prev) => {
+      const cur = prev[nodeId];
+      if (!cur) return prev;
+      const next = {
+        ...prev,
+        [nodeId]: { ...cur, modifiers: updateModifierParamsInStack(cur.modifiers, modId, params), dirty: true },
+      };
+      scheduleParametricEval(nodeId, next);
+      return next;
+    });
+  }, [scheduleParametricEval]);
+
+  const handleApplyModifiersPermanently = useCallback(async (nodeId: string) => {
+    const cur = parametricStates[nodeId];
+    if (!cur) return;
+    const baseGeo = editorBridgeRef.current?.getNodeBaseGeometry(nodeId);
+    const res = await evaluateParametricComponent(cur, baseGeo || undefined);
+    if (res.cancelled) return;
+    const snap = editorBridgeRef.current?.applyEvaluatedGeometry(nodeId, res.geometry, true);
+    if (snap) setHierarchyTree(snap);
+    setParametricStates((prev) => ({
+      ...prev,
+      [nodeId]: {
+        ...cur,
+        primitive: 'custom_mesh',
+        appliedModifiers: [...cur.appliedModifiers, ...cur.modifiers.filter((m) => m.enabled).map((m) => m.type)],
+        modifiers: [],
+        dirty: false,
+      },
+    }));
+    setIsDirty(true);
+    setSaveStatus('unsaved');
+  }, [parametricStates]);
+
+  const refreshProjects = useCallback(async () => {
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+    } catch {
+      // backend may be starting up
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshProjects();
+  }, [refreshProjects]);
+
+  const handleSaveCurrentProject = useCallback(async (saveAsName?: string) => {
+    setSaveStatus('saving');
+    try {
+      const glbB64 = await editorBridgeRef.current?.exportFullSceneGlbBase64();
+      if (!activeProjectId || saveAsName) {
+        const name = saveAsName || activeProjectName || activeAsset?.title || 'Untitled Project';
+        const created = await api.createProject({
+          name,
+          scene_glb_base64: glbB64,
+          prompt: activeAsset?.prompt || undefined,
+          hierarchy: hierarchyTree,
+          units: 'm',
+          modeling_history: editHistory.past,
+          parametric_components: parametricStates,
+          sketches,
+          feature_history: featureHistory,
+          materials: serializeMaterialsState(materials, materialAssignments, activeMaterialId),
+          material_assignments: materialAssignments,
+        });
+        setActiveProjectId(created.project_id);
+        setActiveProjectName(created.name);
+      } else {
+        await api.saveProject(activeProjectId, {
+          name: activeProjectName,
+          scene_glb_base64: glbB64,
+          hierarchy: hierarchyTree,
+          modeling_history: editHistory.past,
+          parametric_components: parametricStates,
+          sketches,
+          feature_history: featureHistory,
+          materials: serializeMaterialsState(materials, materialAssignments, activeMaterialId),
+          material_assignments: materialAssignments,
+        });
+      }
+      setIsDirty(false);
+      setSaveStatus('saved');
+      clearRecoverySnapshot();
+      await refreshProjects();
+    } catch {
+      setSaveStatus('error');
+    }
+  }, [activeAsset, activeMaterialId, activeProjectId, activeProjectName, editHistory.past, featureHistory, hierarchyTree, materialAssignments, materials, parametricStates, refreshProjects, sketches]);
+
+  const handleOpenProject = useCallback(async (projectId: string) => {
+    const detail = await api.getProject(projectId);
+    setActiveProjectId(detail.project_id);
+    setActiveProjectName(detail.name);
+    setParametricStates(detail.manifest?.parametric_components || {});
+    setSketches(detail.manifest?.sketches || {});
+    setFeatureHistory(detail.manifest?.feature_history || []);
+    const restoredMats = deserializeMaterialsState(detail.manifest?.materials);
+    const restoredAssignments = detail.manifest?.material_assignments?.byNodeId
+      ? detail.manifest.material_assignments
+      : restoredMats.assignments;
+    if (Object.keys(restoredMats.materials).length > 0) {
+      setMaterials(restoredMats.materials);
+      setActiveMaterialId(restoredMats.activeMaterialId || null);
+      setMaterialAssignments(restoredAssignments);
+    }
+    setCurrentView('studio');
+    if (detail.scene_glb_base64) {
+      // Wait a tick for Canvas3D to mount if coming from Projects view
+      setTimeout(async () => {
+        await editorBridgeRef.current?.loadSceneFromGlbBase64(detail.scene_glb_base64!);
+        for (const [nodeId, matId] of Object.entries(restoredAssignments?.byNodeId || {})) {
+          const graph = restoredMats.materials[matId as string];
+          if (!graph) continue;
+          const ev = materialEvaluatorRef.current.evaluate(
+            graph,
+            graph.previewSettings?.resolution || 256
+          );
+          if (!ev.valid) continue;
+          const compiled = compileToThreeMaterial(ev, compiledThreeMatsRef.current.get(matId as string));
+          compiledThreeMatsRef.current.set(matId as string, compiled);
+          editorBridgeRef.current?.applyProceduralMaterial(nodeId, compiled, false);
+        }
+      }, 80);
+    }
+    setIsDirty(false);
+    setSaveStatus('saved');
+    clearRecoverySnapshot();
+  }, []);
+
+  const handleRestoreRecovery = useCallback(async () => {
+    if (!recoverySession) return;
+    setActiveProjectId(recoverySession.projectId);
+    setActiveProjectName(recoverySession.name);
+    if (recoverySession.parametricComponents) {
+      setParametricStates(recoverySession.parametricComponents);
+    }
+    if (recoverySession.sketches) {
+      setSketches(recoverySession.sketches);
+    }
+    if (recoverySession.featureHistory) {
+      setFeatureHistory(recoverySession.featureHistory);
+    }
+    const restoredMats = deserializeMaterialsState(recoverySession.materials);
+    const restoredAssignments = recoverySession.materialAssignments?.byNodeId
+      ? (recoverySession.materialAssignments as MaterialAssignmentMap)
+      : restoredMats.assignments;
+    if (Object.keys(restoredMats.materials).length > 0) {
+      setMaterials(restoredMats.materials);
+      setActiveMaterialId(restoredMats.activeMaterialId || null);
+      setMaterialAssignments(restoredAssignments);
+    }
+    setCurrentView('studio');
+    if (recoverySession.sceneGlbBase64) {
+      setTimeout(async () => {
+        await editorBridgeRef.current?.loadSceneFromGlbBase64(recoverySession.sceneGlbBase64!);
+        for (const [nodeId, matId] of Object.entries(restoredAssignments?.byNodeId || {})) {
+          const graph = restoredMats.materials[matId as string];
+          if (!graph) continue;
+          const ev = materialEvaluatorRef.current.evaluate(
+            graph,
+            graph.previewSettings?.resolution || 256
+          );
+          if (!ev.valid) continue;
+          const compiled = compileToThreeMaterial(ev, compiledThreeMatsRef.current.get(matId as string));
+          compiledThreeMatsRef.current.set(matId as string, compiled);
+          editorBridgeRef.current?.applyProceduralMaterial(nodeId, compiled, false);
+        }
+      }, 80);
+    }
+    setIsDirty(true);
+    setSaveStatus('unsaved');
+    setRecoverySession(null);
+  }, [recoverySession]);
+
+  // Mark dirty when editHistory grows
+  useEffect(() => {
+    if (editHistory.past.length > 0) {
+      setIsDirty(true);
+      setSaveStatus('unsaved');
+    }
+  }, [editHistory.past.length]);
+
+  // Debounced autosave & crash recovery snapshot every 30s when dirty
+  useEffect(() => {
+    if (!isDirty) return;
+    const timer = setTimeout(async () => {
+      const glbB64 = await editorBridgeRef.current?.exportFullSceneGlbBase64().catch(() => null);
+      saveRecoverySnapshot({
+        projectId: activeProjectId,
+        name: activeProjectName,
+        prompt: activeAsset?.prompt || null,
+        savedAt: new Date().toISOString(),
+        hierarchy: hierarchyTree,
+        sceneGlbBase64: glbB64 || null,
+        parametricComponents: parametricStates,
+        sketches,
+        featureHistory,
+        materials: serializeMaterialsState(materials, materialAssignments, activeMaterialId),
+        materialAssignments,
+      });
+      if (activeProjectId) {
+        await handleSaveCurrentProject();
+      }
+    }, 30000);
+    return () => clearTimeout(timer);
+  }, [activeAsset, activeProjectId, activeProjectName, handleSaveCurrentProject, hierarchyTree, isDirty]);
   const [subSelection, setSubSelection] = useState<SubElementSelection>(() => createEmptySubSelection('object'));
   const [snapConfig, setSnapConfig] = useState<SnapConfig>({
     enabled: false,
@@ -664,6 +1325,40 @@ export const App: React.FC = () => {
             />
           )}
 
+          {currentView === 'projects' && (
+            <ProjectBrowserView
+              projects={projects}
+              activeProjectId={activeProjectId}
+              onOpenProject={handleOpenProject}
+              onCreateNewProject={async () => {
+                const name = window.prompt('New .polygen project name:', activeProjectName || 'New PolyGen Project');
+                if (name) {
+                  await handleSaveCurrentProject(name);
+                  setCurrentView('studio');
+                }
+              }}
+              onRenameProject={async (pid, newName) => {
+                await api.saveProject(pid, { name: newName });
+                if (pid === activeProjectId) setActiveProjectName(newName);
+                await refreshProjects();
+              }}
+              onDuplicateProject={async (pid) => {
+                await api.duplicateProject(pid);
+                await refreshProjects();
+              }}
+              onDeleteProject={async (pid) => {
+                await api.deleteProject(pid);
+                if (pid === activeProjectId) setActiveProjectId(null);
+                await refreshProjects();
+              }}
+              onImportProject={async (file) => {
+                const imported = await api.importProject(file);
+                await refreshProjects();
+                await handleOpenProject(imported.project_id);
+              }}
+            />
+          )}
+
           {currentView === 'promptlab' && (
             <PromptLabView
               onSelectPrompt={(promptText, style, polyBudget) => {
@@ -810,6 +1505,59 @@ export const App: React.FC = () => {
                     className="w-full h-full"
                   />
 
+                  {/* Compact Top Viewport Bar */}
+                  {!isZenMode && (
+                    <div className="h-11 px-4 border-b border-slate-800/80 bg-[#0d0f14] flex items-center justify-between gap-2 shrink-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-xs font-semibold text-white truncate">{activeProjectName}</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
+                          saveStatus === 'saved' ? 'bg-emerald-500/15 text-emerald-300' :
+                          saveStatus === 'saving' ? 'bg-cyan-500/15 text-cyan-300' :
+                          saveStatus === 'error' ? 'bg-red-500/15 text-red-300' :
+                          'bg-amber-500/15 text-amber-300'
+                        }`}>
+                          {saveStatus}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {recoverySession && (
+                          <button
+                            type="button"
+                            onClick={handleRestoreRecovery}
+                            className="px-2 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-semibold cursor-pointer"
+                          >
+                            Recover Unsaved Session
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleSaveCurrentProject()}
+                          className="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Save .polygen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const name = window.prompt('Save project as:', `${activeProjectName} Copy`);
+                            if (name) handleSaveCurrentProject(name);
+                          }}
+                          className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px] cursor-pointer"
+                        >
+                          Save As
+                        </button>
+                        {activeProjectId && (
+                          <a
+                            href={api.getProjectExportUrl(activeProjectId)}
+                            className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 text-[11px]"
+                          >
+                            Export .polygen
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Bottom Model Quick-Switch Strip */}
                   {assets.length > 0 && !isZenMode && (
                     <div className="absolute bottom-12 left-4 right-4 z-10 flex items-center gap-2 overflow-x-auto p-1.5 bg-slate-950/80 border border-slate-800/80 rounded-xl backdrop-blur-md">
@@ -892,6 +1640,36 @@ export const App: React.FC = () => {
                   onExtrudeFaces={handleExtrudeFaces}
                   onInsetFaces={handleInsetFaces}
                   onBevelEdges={handleBevelEdges}
+                  parametricState={selectedNodeId ? parametricStates[selectedNodeId] || null : null}
+                  evalStatus={evalStatus}
+                  evalError={evalError}
+                  onInitParametric={handleInitParametric}
+                  onUpdateParametricParam={handleUpdateParametricParam}
+                  onResetParametricParams={handleResetParametricParams}
+                  onAddModifier={handleAddModifier}
+                  onRemoveModifier={handleRemoveModifier}
+                  onToggleModifier={handleToggleModifier}
+                  onReorderModifier={handleReorderModifier}
+                  onUpdateModifierParams={handleUpdateModifierParams}
+                  onApplyModifiersPermanently={handleApplyModifiersPermanently}
+                  sketches={Object.values(sketches)}
+                  featureHistory={featureHistory}
+                  onCreateSketch={handleCreateSketch}
+                  onOpenSketch={(id) => setActiveSketchId(id)}
+                  onToggleSketchVisibility={handleToggleSketchVisibility}
+                  onSketchExtrude={handleSketchExtrude}
+                  onSketchRevolve={handleSketchRevolve}
+                  onSketchSweep={handleSketchSweep}
+                  onToggleFeatureSuppression={handleToggleFeatureSuppression}
+                  onOpenMaterialEditor={(nodeId) => {
+                    if (nodeId && materialAssignments.byNodeId[nodeId]) {
+                      setActiveMaterialId(materialAssignments.byNodeId[nodeId]);
+                    }
+                    setIsMaterialWorkspaceOpen(true);
+                  }}
+                  proceduralMaterials={Object.values(materials).map((m) => ({ id: m.id, name: m.name }))}
+                  assignedMaterialMap={materialAssignments.byNodeId}
+                  onAssignProceduralMaterial={handleAssignMaterialToNode}
                 />
               </div>
             </div>
@@ -952,6 +1730,72 @@ export const App: React.FC = () => {
           onClose={() => setHelpModalSection(null)}
           section={helpModalSection}
         />
+      )}
+
+      {/* 2D CAD Sketch Editor Overlay (GEM-11) */}
+      {activeSketchId && sketches[activeSketchId] && (
+        <SketchEditorOverlay
+          sketch={sketches[activeSketchId]}
+          onChange={(updated) => {
+            setSketches((prev) => ({ ...prev, [updated.id]: updated }));
+            setIsDirty(true);
+            setSaveStatus('unsaved');
+          }}
+          onClose={() => setActiveSketchId(null)}
+        />
+      )}
+
+      {/* Procedural Material & Visual Node Editor Workspace (GEM-12) */}
+      {isMaterialWorkspaceOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm p-3 sm:p-5 flex">
+          <div className="w-full h-full rounded-2xl overflow-hidden border border-slate-800 shadow-2xl">
+            <MaterialWorkspace
+              materials={materials}
+              activeMaterialId={activeMaterialId}
+              assignments={materialAssignments}
+              evaluatedMaterials={evaluatedMaterials}
+              validationByMaterial={validationByMaterial}
+              selectedSceneNode={
+                selectedNodeId && hierarchyTree
+                  ? (() => {
+                      const findNode = (n: SceneHierarchyNode): SceneHierarchyNode | null => {
+                        if (n.id === selectedNodeId) return n;
+                        for (const c of n.children) {
+                          const found = findNode(c);
+                          if (found) return found;
+                        }
+                        return null;
+                      };
+                      return findNode(hierarchyTree);
+                    })()
+                  : null
+              }
+              rootSceneNode={hierarchyTree}
+              onSelectMaterial={(id) => setActiveMaterialId(id)}
+              onCreateMaterial={(g) => {
+                setMaterials((prev) => ({ ...prev, [g.id]: g }));
+                setIsDirty(true);
+                setSaveStatus('unsaved');
+              }}
+              onUpdateMaterialGraph={handleUpdateMaterialGraph}
+              onDeleteMaterial={(id) => {
+                setMaterials((prev) => {
+                  const next = { ...prev };
+                  delete next[id];
+                  return next;
+                });
+                const remaining = Object.keys(materials).filter((k) => k !== id);
+                setActiveMaterialId(remaining[0] || null);
+              }}
+              onAssignMaterialToNode={handleAssignMaterialToNode}
+              canUndoGraph={matGraphHistory.past.length > 0}
+              canRedoGraph={matGraphHistory.future.length > 0}
+              onUndoGraph={handleUndoMaterialGraph}
+              onRedoGraph={handleRedoMaterialGraph}
+              onClose={() => setIsMaterialWorkspaceOpen(false)}
+            />
+          </div>
+        </div>
       )}
 
       {/* 4K High-Res Render Studio Modal */}

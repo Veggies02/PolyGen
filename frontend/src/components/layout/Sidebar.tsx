@@ -18,8 +18,8 @@ import {
 } from 'lucide-react';
 
 interface SidebarProps {
-  currentView: 'dashboard' | 'studio' | 'gallery' | 'promptlab';
-  onSelectView: (view: 'dashboard' | 'studio' | 'gallery' | 'promptlab') => void;
+  currentView: 'dashboard' | 'studio' | 'gallery' | 'promptlab' | 'projects';
+  onSelectView: (view: 'dashboard' | 'studio' | 'gallery' | 'promptlab' | 'projects') => void;
   onOpenCommandPalette: () => void;
   onOpenHelp: (section: 'guides' | 'faq' | 'support') => void;
   onOpenConfigApi: () => void;
@@ -140,6 +140,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="flex items-center gap-2.5">
               <LayoutDashboard className="w-4 h-4 text-slate-400 shrink-0" />
               {!isCollapsed && <span>Dashboard</span>}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSelectView('projects')}
+            title="Native Projects (.polygen)"
+            className={navBtnClass(currentView === 'projects')}
+          >
+            <span className="flex items-center gap-2.5">
+              <FolderArchive className="w-4 h-4 text-cyan-400 shrink-0" />
+              {!isCollapsed && <span>Projects (.polygen)</span>}
             </span>
           </button>
         </div>

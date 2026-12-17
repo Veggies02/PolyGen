@@ -287,5 +287,31 @@ export interface SceneEditorBridge {
     glbBase64: string
   ) => Promise<{ tree: SceneHierarchyNode | null; prevGeoKey: string; nextGeoKey: string }>;
   restoreGeometrySnapshot: (nodeId: string, geoKey: string) => SceneHierarchyNode | null;
+  exportFullSceneGlbBase64: () => Promise<string | null>;
+  loadSceneFromGlbBase64: (glbBase64: string) => Promise<SceneHierarchyNode | null>;
+  getNodeBaseGeometry: (nodeId: string) => any | null;
+  applyEvaluatedGeometry: (nodeId: string, geometry: any, overwriteBase?: boolean) => SceneHierarchyNode | null;
+  applyProceduralMaterial: (nodeId: string, threeMaterial: any, applyToSubtree?: boolean) => void;
+}
+
+export type SaveStatus = 'saved' | 'unsaved' | 'saving' | 'error';
+
+export interface ProjectSummary {
+  project_id: string;
+  name: string;
+  schema_version: string;
+  created_at: string;
+  updated_at: string;
+  prompt?: string | null;
+  units: string;
+  glb_size_bytes: number;
+  has_thumbnail: boolean;
+  thumbnail_data_url?: string | null;
+  metadata?: Record<string, any>;
+}
+
+export interface ProjectDetail extends ProjectSummary {
+  manifest: Record<string, any>;
+  scene_glb_base64: string | null;
 }
 

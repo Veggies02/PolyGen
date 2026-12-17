@@ -312,6 +312,7 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
   const nodeMapRef = useRef<Map<string, THREE.Object3D>>(new Map());
   const removedNodeCacheRef = useRef<Map<string, { parent: THREE.Object3D; obj: THREE.Object3D; index: number }>>(new Map());
   const geometrySnapshotCacheRef = useRef<Map<string, THREE.BufferGeometry>>(new Map());
+  const parametricBaseGeoRef = useRef<Map<string, THREE.BufferGeometry>>(new Map());
   const subSelectionRef = useRef<SubElementSelection | undefined>(subSelection);
   subSelectionRef.current = subSelection;
   const onSubSelectionChangeRef = useRef(onSubSelectionChange);
@@ -2115,6 +2116,22 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
                 applyMeshMat(obj);
               }
             },
+            applyProceduralMaterial: (nodeId: string, threeMaterial: any, applyToSubtree = false) => {
+              const obj = nodeMapRef.current.get(nodeId);
+              if (!obj || !threeMaterial) return;
+              const applyMat = (target: THREE.Object3D) => {
+                if ((target as THREE.Mesh).isMesh) {
+                  const mesh = target as THREE.Mesh;
+                  mesh.material = threeMaterial;
+                  threeMaterial.needsUpdate = true;
+                }
+              };
+              if (applyToSubtree) {
+                obj.traverse(applyMat);
+              } else {
+                applyMat(obj);
+              }
+            },
             addSubassemblyGlb: async (parentId: string | null, glbBase64: string) => {
               if (!modelGroupRef.current) return null;
               const binStr = atob(glbBase64);
@@ -2279,6 +2296,104 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
               const geo = geometrySnapshotCacheRef.current.get(geoKey);
               if (!target || !(target as THREE.Mesh).isMesh || !geo) return null;
               (target as THREE.Mesh).geometry = geo.clone();
+              return buildHierarchySnapshot(object);
+            },
+            exportFullSceneGlbBase64: async () => {
+              if (!modelGroupRef.current || modelGroupRef.current.children.length === 0) return null;
+              const rootScene = modelGroupRef.current.children[0];
+              // Temporarily clear selection emissive tint before serializing
+              const restored: Array<{ mat: THREE.MeshStandardMaterial; hex: number; intensity: number }> = [];
+              rootScene.traverse((child) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  const mats = Array.isArray((child as THREE.Mesh).material)
+                    ? ((child as THREE.Mesh).material as THREE.Material[])
+                    : [(child as THREE.Mesh).material];
+                  mats.forEach((m) => {
+                    if (m && 'emissive' in m) {
+                      const sm = m as THREE.MeshStandardMaterial;
+                      if (sm.userData.__origEmissiveHex !== undefined) {
+                        restored.push({ mat: sm, hex: sm.emissive.getHex(), intensity: sm.emissiveIntensity });
+                        sm.emissive.setHex(sm.userData.__origEmissiveHex);
+                        sm.emissiveIntensity = sm.userData.__origEmissiveIntensity ?? 1.0;
+                      }
+                    }
+                  });
+                }
+              });
+              try {
+                return await exportObjectToGlbBase64(rootScene);
+              } finally {
+                restored.forEach(({ mat, hex, intensity }) => {
+                  mat.emissive.setHex(hex);
+                  mat.emissiveIntensity = intensity;
+                });
+              }
+            },
+            loadSceneFromGlbBase64: async (glbBase64: string) => {
+              if (!modelGroupRef.current) return null;
+              const binStr = atob(glbBase64);
+              const bytes = new Uint8Array(binStr.length);
+              for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+              const gltf = await new Promise<any>((resolve, reject) => {
+                new GLTFLoader().parse(bytes.buffer, '', resolve, reject);
+              });
+              const loadedRoot = gltf.scene;
+              loadedRoot.traverse((child: THREE.Object3D) => {
+                if ((child as THREE.Mesh).isMesh) {
+                  (child as THREE.Mesh).castShadow = true;
+                  (child as THREE.Mesh).receiveShadow = true;
+                }
+              });
+              modelGroupRef.current.clear();
+              modelGroupRef.current.add(loadedRoot);
+              nodeMapRef.current.clear();
+              removedNodeCacheRef.current.clear();
+              parametricBaseGeoRef.current.clear();
+              const snap = buildHierarchySnapshot(loadedRoot);
+              onHierarchyChange?.(snap);
+              setLoadedMeshRevision((r) => r + 1);
+              return snap;
+            },
+            getNodeBaseGeometry: (nodeId: string) => {
+              const cached = parametricBaseGeoRef.current.get(nodeId);
+              if (cached) return cached.clone();
+              const target = nodeMapRef.current.get(nodeId);
+              if (!target || !(target as THREE.Mesh).isMesh) return null;
+              const base = (target as THREE.Mesh).geometry.clone();
+              parametricBaseGeoRef.current.set(nodeId, base.clone());
+              return base;
+            },
+            applyEvaluatedGeometry: (nodeId: string, geometry: THREE.BufferGeometry, overwriteBase = false) => {
+              const target = nodeMapRef.current.get(nodeId);
+              if (!target || !(target as THREE.Mesh).isMesh) return null;
+              const mesh = target as THREE.Mesh;
+              if (!parametricBaseGeoRef.current.has(nodeId)) {
+                parametricBaseGeoRef.current.set(nodeId, mesh.geometry.clone());
+              }
+              const nextGeo = geometry.clone();
+              if (!nextGeo.getAttribute('normal')) {
+                nextGeo.computeVertexNormals();
+              }
+              if (!nextGeo.getAttribute('uv') && nextGeo.getAttribute('position')) {
+                const pos = nextGeo.getAttribute('position');
+                const uvs = new Float32Array(pos.count * 2);
+                nextGeo.computeBoundingBox();
+                const bb = nextGeo.boundingBox;
+                const sx = Math.max(1e-4, bb ? bb.max.x - bb.min.x : 1);
+                const sy = Math.max(1e-4, bb ? bb.max.y - bb.min.y : 1);
+                const minX = bb ? bb.min.x : 0;
+                const minY = bb ? bb.min.y : 0;
+                for (let i = 0; i < pos.count; i++) {
+                  uvs[i * 2] = (pos.getX(i) - minX) / sx;
+                  uvs[i * 2 + 1] = (pos.getY(i) - minY) / sy;
+                }
+                nextGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+              }
+              mesh.geometry = nextGeo;
+              if (overwriteBase) {
+                parametricBaseGeoRef.current.set(nodeId, nextGeo.clone());
+              }
+              mesh.updateMatrixWorld(true);
               return buildHierarchySnapshot(object);
             },
           };

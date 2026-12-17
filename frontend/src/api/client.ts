@@ -183,4 +183,109 @@ export const api = {
     }
     return res.json();
   },
+
+  async listProjects(): Promise<import('../types').ProjectSummary[]> {
+    const res = await fetch(`${API_BASE}/projects`);
+    if (!res.ok) throw new Error('Failed to fetch projects');
+    return res.json();
+  },
+
+  async createProject(payload: {
+    name: string;
+    scene_glb_base64?: string | null;
+    prompt?: string | null;
+    hierarchy?: any;
+    units?: string;
+    settings?: Record<string, any>;
+    modeling_history?: any[];
+    parametric_components?: Record<string, any>;
+    evaluation_settings?: Record<string, any>;
+    sketches?: Record<string, any>;
+    feature_history?: any[];
+    materials?: Record<string, any>;
+    material_assignments?: Record<string, any>;
+    thumbnail_base64?: string | null;
+  }): Promise<import('../types').ProjectDetail> {
+    const res = await fetch(`${API_BASE}/projects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to create project' }));
+      throw new Error(err.detail || 'Failed to create project');
+    }
+    return res.json();
+  },
+
+  async getProject(projectId: string): Promise<import('../types').ProjectDetail> {
+    const res = await fetch(`${API_BASE}/projects/${encodeURIComponent(projectId)}`);
+    if (!res.ok) throw new Error('Failed to load project');
+    return res.json();
+  },
+
+  async saveProject(
+    projectId: string,
+    payload: {
+      name?: string;
+      scene_glb_base64?: string | null;
+      hierarchy?: any;
+      units?: string;
+      settings?: Record<string, any>;
+      modeling_history?: any[];
+      parametric_components?: Record<string, any>;
+      evaluation_settings?: Record<string, any>;
+      sketches?: Record<string, any>;
+      feature_history?: any[];
+      materials?: Record<string, any>;
+      material_assignments?: Record<string, any>;
+      thumbnail_base64?: string | null;
+    }
+  ): Promise<import('../types').ProjectDetail> {
+    const res = await fetch(`${API_BASE}/projects/${encodeURIComponent(projectId)}/save`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to save project' }));
+      throw new Error(err.detail || 'Failed to save project');
+    }
+    return res.json();
+  },
+
+  async duplicateProject(projectId: string, name?: string): Promise<import('../types').ProjectDetail> {
+    const res = await fetch(`${API_BASE}/projects/${encodeURIComponent(projectId)}/duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    });
+    if (!res.ok) throw new Error('Failed to duplicate project');
+    return res.json();
+  },
+
+  async deleteProject(projectId: string): Promise<void> {
+    const res = await fetch(`${API_BASE}/projects/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) throw new Error('Failed to delete project');
+  },
+
+  async importProject(file: File): Promise<import('../types').ProjectDetail> {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`${API_BASE}/projects/import`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: 'Failed to import .polygen project' }));
+      throw new Error(err.detail || 'Failed to import .polygen project');
+    }
+    return res.json();
+  },
+
+  getProjectExportUrl(projectId: string): string {
+    return `${API_BASE}/projects/${encodeURIComponent(projectId)}/export`;
+  },
 };

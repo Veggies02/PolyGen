@@ -15,6 +15,7 @@ export const Header: React.FC<HeaderProps> = ({ currentView, onNavigateStudio, o
     studio: 'Text-to-3D Studio & Inspector (Mixar)',
     gallery: 'Generated Asset Gallery (Cargo)',
     promptlab: 'PromptLab 3D Matrix & Recipe Hub',
+    projects: 'Native .polygen Projects',
   };
 
   return (

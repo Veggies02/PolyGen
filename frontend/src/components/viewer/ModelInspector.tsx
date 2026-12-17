@@ -18,6 +18,15 @@ import type {
   SubElementSelection,
 } from '../../modeling/modelingTypes';
 import { convertMetersToUnit } from '../../modeling/meshSelection';
+import type {
+  ModifierType,
+  ParametricComponentState,
+  ParametricPrimitiveType,
+} from '../../modeling/modifiers/modifierTypes';
+import { PRIMITIVE_CONSTRAINTS } from '../../modeling/modifiers/modifierValidation';
+import { MODIFIER_REGISTRY } from '../../modeling/modifiers/modifierRegistry';
+import type { SketchDocument, SketchPlane } from '../../modeling/sketches/sketchTypes';
+import type { FeatureRecord } from '../../modeling/features/featureTypes';
 import { api } from '../../api/client';
 import { formatFileSizeKB } from '../../utils/format';
 import { CollapsibleSection } from '../common/CollapsibleSection';
@@ -112,6 +121,31 @@ interface ModelInspectorProps {
   onExtrudeFaces?: (nodeId: string, faceIndices: number[], distance: number) => Promise<void>;
   onInsetFaces?: (nodeId: string, faceIndices: number[], distance: number) => Promise<void>;
   onBevelEdges?: (nodeId: string, width: number, segments: number) => Promise<void>;
+  parametricState?: ParametricComponentState | null;
+  evalStatus?: 'idle' | 'evaluating' | 'cached' | 'error';
+  evalError?: string | null;
+  onInitParametric?: (nodeId: string, primitive: ParametricPrimitiveType) => void;
+  onUpdateParametricParam?: (nodeId: string, key: string, value: number) => void;
+  onResetParametricParams?: (nodeId: string) => void;
+  onAddModifier?: (nodeId: string, type: ModifierType) => void;
+  onRemoveModifier?: (nodeId: string, modId: string) => void;
+  onToggleModifier?: (nodeId: string, modId: string) => void;
+  onReorderModifier?: (nodeId: string, modId: string, dir: 'up' | 'down') => void;
+  onUpdateModifierParams?: (nodeId: string, modId: string, params: Record<string, any>) => void;
+  onApplyModifiersPermanently?: (nodeId: string) => Promise<void>;
+  sketches?: SketchDocument[];
+  featureHistory?: FeatureRecord[];
+  onCreateSketch?: (plane: SketchPlane) => void;
+  onOpenSketch?: (sketchId: string) => void;
+  onToggleSketchVisibility?: (sketchId: string) => void;
+  onSketchExtrude?: (sketchId: string, depth: number) => Promise<void>;
+  onSketchRevolve?: (sketchId: string, axis: 'x' | 'y', angleDeg: number) => Promise<void>;
+  onSketchSweep?: (sketchId: string) => Promise<void>;
+  onToggleFeatureSuppression?: (featureId: string) => void;
+  onOpenMaterialEditor?: (nodeId?: string) => void;
+  proceduralMaterials?: Array<{ id: string; name: string }>;
+  assignedMaterialMap?: Record<string, string>;
+  onAssignProceduralMaterial?: (nodeId: string, materialId: string, applyToSubtree: boolean) => void;
 }
 
 export const ModelInspector: React.FC<ModelInspectorProps> = ({ 
@@ -155,6 +189,31 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
   onExtrudeFaces,
   onInsetFaces,
   onBevelEdges,
+  parametricState = null,
+  evalStatus = 'idle',
+  evalError = null,
+  onInitParametric,
+  onUpdateParametricParam,
+  onResetParametricParams,
+  onAddModifier,
+  onRemoveModifier,
+  onToggleModifier,
+  onReorderModifier,
+  onUpdateModifierParams,
+  onApplyModifiersPermanently,
+  sketches = [],
+  featureHistory = [],
+  onCreateSketch,
+  onOpenSketch,
+  onToggleSketchVisibility,
+  onSketchExtrude,
+  onSketchRevolve,
+  onSketchSweep,
+  onToggleFeatureSuppression,
+  onOpenMaterialEditor,
+  proceduralMaterials,
+  assignedMaterialMap,
+  onAssignProceduralMaterial,
 }) => {
   const [activeTab, setActiveTab] = useState<'info' | 'shaders' | 'transforms' | 'annotations'>('info');
   const [collapsedTreeNodes, setCollapsedTreeNodes] = useState<Record<string, boolean>>({});
@@ -175,6 +234,11 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
   const [measureUnit, setMeasureUnit] = useState<MeasurementUnit>('cm');
   const [modelingBusy, setModelingBusy] = useState<boolean>(false);
   const [modelingMsg, setModelingMsg] = useState<string | null>(null);
+  const [selectedModType, setSelectedModType] = useState<ModifierType>('bevel');
+  const [sketchPlane, setSketchPlane] = useState<SketchPlane>('XY');
+  const [sketchDepth, setSketchDepth] = useState<number>(0.25);
+  const [revolveAngle, setRevolveAngle] = useState<number>(360);
+  const [revolveAxis, setRevolveAxis] = useState<'x' | 'y'>('y');
 
   const collectMeshNodes = (node: SceneHierarchyNode | null): SceneHierarchyNode[] => {
     if (!node) return [];
@@ -974,12 +1038,22 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
                   {/* Material Editor */}
                   {onUpdateNodeMaterial && (
                     <div className="space-y-2 pt-1 border-t border-slate-800/80">
-                      <div className="flex items-center justify-between">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
                           Material {selectedHierarchyNode.nodeType === 'assembly' ? '(Subtree)' : ''}
                         </span>
-                        <input
-                          type="color"
+                        <div className="flex items-center gap-1.5">
+                          {onOpenMaterialEditor && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenMaterialEditor(selectedHierarchyNode.id)}
+                              className="px-2 py-0.5 rounded bg-indigo-600/80 hover:bg-indigo-500 text-white text-[10px] font-medium cursor-pointer"
+                            >
+                              Node Graph
+                            </button>
+                          )}
+                          <input
+                            type="color"
                           aria-label="Material base color"
                           value={selectedHierarchyNode.materialProps?.colorHex || '#9aa0a8'}
                           onChange={(e) => {
@@ -998,7 +1072,33 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
                           }}
                           className="w-7 h-5 rounded bg-transparent border border-slate-700 cursor-pointer"
                         />
+                        </div>
                       </div>
+                      {proceduralMaterials && proceduralMaterials.length > 0 && onAssignProceduralMaterial && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] text-slate-400">Assigned Graph</span>
+                          <select
+                            aria-label="Assigned procedural material"
+                            value={assignedMaterialMap?.[selectedHierarchyNode.id] || ''}
+                            onChange={(e) => {
+                              if (!e.target.value) return;
+                              onAssignProceduralMaterial(
+                                selectedHierarchyNode.id,
+                                e.target.value,
+                                selectedHierarchyNode.nodeType === 'assembly'
+                              );
+                            }}
+                            className="max-w-[140px] px-2 py-1 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
+                          >
+                            <option value="">-- Default --</option>
+                            {proceduralMaterials.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
                       {([
                         ['Metallic', 'metallic'],
                         ['Roughness', 'roughness'],
@@ -1128,6 +1228,436 @@ export const ModelInspector: React.FC<ModelInspectorProps> = ({
                     <Plus className="w-3.5 h-3.5" />
                     <span>{isAddingSub ? 'Building...' : 'Add to Assembly'}</span>
                   </button>
+                </div>
+              </CollapsibleSection>
+            )}
+
+            {/* GEM-11: CAD Sketches & Feature History */}
+            {onCreateSketch && (
+              <CollapsibleSection
+                title="CAD Sketches & Features"
+                icon={<Crosshair className="w-3.5 h-3.5 text-emerald-400" />}
+                defaultOpen={sketches.length > 0 || featureHistory.length > 0}
+                badge={
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {sketches.length}sk / {featureHistory.length}f
+                  </span>
+                }
+              >
+                <div className="space-y-3 text-[11px]">
+                  {/* Create Sketch */}
+                  <div className="flex items-center gap-1">
+                    <select
+                      value={sketchPlane}
+                      onChange={(e) => setSketchPlane(e.target.value as SketchPlane)}
+                      className="bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[10px]"
+                    >
+                      <option value="XY">XY Plane</option>
+                      <option value="XZ">XZ Plane</option>
+                      <option value="YZ">YZ Plane</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onCreateSketch(sketchPlane)}
+                      className="flex-1 py-1 px-2 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-[10px] font-semibold cursor-pointer"
+                    >
+                      + New 2D Sketch
+                    </button>
+                  </div>
+
+                  {/* Sketches List & 3D Feature Ops */}
+                  {sketches.map((sk) => (
+                    <div key={sk.id} className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1.5">
+                      <div className="flex items-center justify-between gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenSketch?.(sk.id)}
+                          className="text-left font-semibold text-cyan-300 hover:underline truncate cursor-pointer"
+                        >
+                          {sk.name} ({sk.plane})
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-[9px] font-mono text-slate-400">
+                            {sk.entities.length}ent · {sk.dof}dof
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onToggleSketchVisibility?.(sk.id)}
+                            className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            {sk.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 text-[10px]">
+                        <input
+                          type="number"
+                          step={0.05}
+                          value={sketchDepth}
+                          onChange={(e) => setSketchDepth(parseFloat(e.target.value) || 0.2)}
+                          className="w-14 bg-slate-950 border border-slate-800 rounded px-1 py-0.5 font-mono"
+                          title="Extrude Depth (m)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onSketchExtrude?.(sk.id, sketchDepth)}
+                          className="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-700/50 text-cyan-200 cursor-pointer"
+                        >
+                          Extrude
+                        </button>
+                        <select
+                          value={revolveAxis}
+                          onChange={(e) => setRevolveAxis(e.target.value as 'x' | 'y')}
+                          className="bg-slate-950 border border-slate-800 rounded px-1 py-0.5"
+                        >
+                          <option value="y">Y</option>
+                          <option value="x">X</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={10}
+                          max={360}
+                          value={revolveAngle}
+                          onChange={(e) => setRevolveAngle(parseFloat(e.target.value) || 360)}
+                          className="w-12 bg-slate-950 border border-slate-800 rounded px-1 py-0.5 font-mono"
+                          title="Revolve Angle (deg)"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => onSketchRevolve?.(sk.id, revolveAxis, revolveAngle)}
+                          className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 cursor-pointer"
+                        >
+                          Rev
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onSketchSweep?.(sk.id)}
+                          className="px-2 py-0.5 rounded bg-slate-800 text-slate-200 cursor-pointer"
+                        >
+                          Swp
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* Feature History */}
+                  {featureHistory.length > 0 && (
+                    <div className="space-y-1 pt-1 border-t border-slate-800">
+                      <span className="text-[10px] uppercase text-slate-400 font-semibold">Feature History</span>
+                      {featureHistory.map((feat) => (
+                        <div key={feat.id} className="flex items-center justify-between text-[10px] bg-slate-900/70 px-2 py-1 rounded">
+                          <span className={`truncate ${feat.suppressed ? 'line-through text-slate-500' : 'text-slate-200'}`}>
+                            {feat.name}
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className={`font-mono ${
+                              feat.status === 'valid' ? 'text-emerald-400' :
+                              feat.status === 'broken_ref' ? 'text-red-400' : 'text-amber-400'
+                            }`}>
+                              {feat.status}
+                            </span>
+                            {onToggleFeatureSuppression && (
+                              <button
+                                type="button"
+                                onClick={() => onToggleFeatureSuppression(feat.id)}
+                                className="text-slate-400 hover:text-white cursor-pointer"
+                                title={feat.suppressed ? 'Unsuppress' : 'Suppress'}
+                              >
+                                {feat.suppressed ? 'Restore' : 'Suppress'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </CollapsibleSection>
+            )}
+
+            {/* GEM-10: Parametric Properties & Non-Destructive Modifier Stack */}
+            {selectedHierarchyNode?.nodeType === 'component' && onInitParametric && (
+              <CollapsibleSection
+                title="Parametric & Modifiers"
+                icon={<Layers className="w-3.5 h-3.5 text-cyan-400" />}
+                defaultOpen={Boolean(parametricState)}
+                badge={
+                  <span className={`text-[10px] font-mono ${
+                    evalStatus === 'evaluating' ? 'text-amber-300' :
+                    evalStatus === 'error' ? 'text-red-400' :
+                    evalStatus === 'cached' ? 'text-emerald-300' : 'text-slate-400'
+                  }`}>
+                    {evalStatus}
+                  </span>
+                }
+              >
+                <div className="space-y-3 text-[11px]">
+                  {!parametricState ? (
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] text-slate-400">
+                        Convert or attach a parametric primitive & modifier stack to this component:
+                      </p>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onInitParametric(selectedHierarchyNode.id, 'custom_mesh')}
+                          className="py-1.5 px-2 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[10px] font-semibold cursor-pointer"
+                        >
+                          Attach Modifier Stack
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onInitParametric(selectedHierarchyNode.id, 'rounded_box')}
+                          className="py-1.5 px-2 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px] cursor-pointer"
+                        >
+                          Make Parametric Box
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Parameter Controls */}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] uppercase text-slate-400 font-semibold">
+                            Parameters ({parametricState.primitive})
+                          </span>
+                          {onResetParametricParams && (
+                            <button
+                              type="button"
+                              onClick={() => onResetParametricParams(selectedHierarchyNode.id)}
+                              className="text-[10px] text-cyan-400 hover:underline cursor-pointer"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        {Object.entries(PRIMITIVE_CONSTRAINTS[parametricState.primitive] || {}).map(([key, rule]) => (
+                          <label key={key} className="flex items-center justify-between gap-2">
+                            <span className="text-slate-400 w-24 truncate">{rule.label}</span>
+                            <input
+                              type="number"
+                              min={rule.min}
+                              max={rule.max}
+                              step={rule.step}
+                              value={parametricState.parameters[key] ?? 1}
+                              onChange={(e) => {
+                                const val = parseFloat(e.target.value);
+                                if (Number.isFinite(val)) {
+                                  onUpdateParametricParam?.(selectedHierarchyNode.id, key, val);
+                                }
+                              }}
+                              className="w-20 bg-slate-900 border border-slate-800 rounded px-1.5 py-0.5 font-mono text-[11px] text-slate-100"
+                            />
+                          </label>
+                        ))}
+                      </div>
+
+                      {/* Modifier Stack */}
+                      <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                        <div className="flex items-center gap-1">
+                          <select
+                            value={selectedModType}
+                            onChange={(e) => setSelectedModType(e.target.value as ModifierType)}
+                            className="flex-1 bg-slate-900 border border-slate-800 rounded px-1.5 py-1 text-[10px]"
+                          >
+                            {Object.values(MODIFIER_REGISTRY).map((def) => (
+                              <option key={def.type} value={def.type}>{def.label}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => onAddModifier?.(selectedHierarchyNode.id, selectedModType)}
+                            className="px-2 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-[10px] font-semibold cursor-pointer"
+                          >
+                            + Add
+                          </button>
+                        </div>
+
+                        {parametricState.modifiers.map((mod, idx) => (
+                          <div key={mod.id} className="p-2 rounded bg-slate-900/90 border border-slate-800 space-y-1.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className={`font-semibold text-[11px] ${mod.enabled ? 'text-white' : 'text-slate-500 line-through'}`}>
+                                {mod.name}
+                              </span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => onReorderModifier?.(selectedHierarchyNode.id, mod.id, 'up')}
+                                  className="px-1 text-[10px] text-slate-400 hover:text-white disabled:opacity-30 cursor-pointer"
+                                  title="Move Up"
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === parametricState.modifiers.length - 1}
+                                  onClick={() => onReorderModifier?.(selectedHierarchyNode.id, mod.id, 'down')}
+                                  className="px-1 text-[10px] text-slate-400 hover:text-white disabled:opacity-30 cursor-pointer"
+                                  title="Move Down"
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleModifier?.(selectedHierarchyNode.id, mod.id)}
+                                  className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                                  title={mod.enabled ? 'Disable' : 'Enable'}
+                                >
+                                  {mod.enabled ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onRemoveModifier?.(selectedHierarchyNode.id, mod.id)}
+                                  className="p-0.5 text-slate-400 hover:text-red-400 cursor-pointer"
+                                  title="Remove Modifier"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Modifier-specific parameters */}
+                            {mod.type === 'bevel' && (
+                              <div className="grid grid-cols-2 gap-1 text-[10px]">
+                                <label className="flex items-center gap-1">
+                                  <span className="text-slate-400">W</span>
+                                  <input
+                                    type="number"
+                                    step={0.01}
+                                    min={0.005}
+                                    value={mod.params.width}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { width: parseFloat(e.target.value) || 0.02 })}
+                                    className="w-full bg-slate-950 border border-slate-800 rounded px-1 py-0.5 font-mono"
+                                  />
+                                </label>
+                                <label className="flex items-center gap-1">
+                                  <span className="text-slate-400">Seg</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={6}
+                                    value={mod.params.segments}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { segments: parseInt(e.target.value, 10) || 1 })}
+                                    className="w-full bg-slate-950 border border-slate-800 rounded px-1 py-0.5 font-mono"
+                                  />
+                                </label>
+                              </div>
+                            )}
+
+                            {mod.type === 'mirror' && (
+                              <div className="flex items-center gap-2 text-[10px]">
+                                <select
+                                  value={mod.params.axis}
+                                  onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { axis: e.target.value })}
+                                  className="bg-slate-950 border border-slate-800 rounded px-1 py-0.5"
+                                >
+                                  <option value="x">X Axis</option>
+                                  <option value="y">Y Axis</option>
+                                  <option value="z">Z Axis</option>
+                                </select>
+                                <label className="flex items-center gap-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(mod.params.merge)}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { merge: e.target.checked })}
+                                  />
+                                  Merge
+                                </label>
+                                <label className="flex items-center gap-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(mod.params.clipping)}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { clipping: e.target.checked })}
+                                  />
+                                  Clip
+                                </label>
+                              </div>
+                            )}
+
+                            {mod.type === 'array' && (
+                              <div className="grid grid-cols-3 gap-1 text-[10px]">
+                                <label className="flex items-center gap-1">
+                                  <span className="text-slate-400">N</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={32}
+                                    value={mod.params.count}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { count: parseInt(e.target.value, 10) || 2 })}
+                                    className="w-full bg-slate-950 border border-slate-800 rounded px-1 py-0.5 font-mono"
+                                  />
+                                </label>
+                                <select
+                                  value={mod.params.axis}
+                                  onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { axis: e.target.value })}
+                                  className="bg-slate-950 border border-slate-800 rounded px-1 py-0.5"
+                                >
+                                  <option value="x">X</option>
+                                  <option value="y">Y</option>
+                                  <option value="z">Z</option>
+                                </select>
+                                <label className="flex items-center gap-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(mod.params.circular)}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { circular: e.target.checked })}
+                                  />
+                                  Circ
+                                </label>
+                              </div>
+                            )}
+
+                            {mod.type === 'subdivision' && (
+                              <div className="flex items-center gap-2 text-[10px]">
+                                <label className="flex items-center gap-1">
+                                  <span className="text-slate-400">Level</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={3}
+                                    value={mod.params.level}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { level: parseInt(e.target.value, 10) || 1 })}
+                                    className="w-12 bg-slate-950 border border-slate-800 rounded px-1 py-0.5 font-mono"
+                                  />
+                                </label>
+                                <label className="flex items-center gap-1">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(mod.params.smoothShading)}
+                                    onChange={(e) => onUpdateModifierParams?.(selectedHierarchyNode.id, mod.id, { smoothShading: e.target.checked })}
+                                  />
+                                  Smooth
+                                </label>
+                              </div>
+                            )}
+
+                            {mod.validationError && (
+                              <p className="text-[10px] text-red-400">{mod.validationError}</p>
+                            )}
+                          </div>
+                        ))}
+
+                        {parametricState.modifiers.length > 0 && onApplyModifiersPermanently && (
+                          <button
+                            type="button"
+                            onClick={() => onApplyModifiersPermanently(selectedHierarchyNode.id)}
+                            className="w-full py-1 px-2 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-semibold cursor-pointer"
+                          >
+                            Apply Modifiers Permanently
+                          </button>
+                        )}
+                      </div>
+
+                      {evalError && (
+                        <p className="text-[10px] text-red-400 bg-red-950/40 border border-red-900/50 rounded p-1.5">
+                          {evalError}
+                        </p>
+                      )}
+                    </>
+                  )}
                 </div>
               </CollapsibleSection>
             )}
