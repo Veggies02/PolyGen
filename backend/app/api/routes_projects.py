@@ -36,6 +36,7 @@ class ProjectCreateRequest(BaseModel):
     feature_history: List[Dict[str, Any]] = Field(default_factory=list)
     materials: Dict[str, Any] = Field(default_factory=dict)
     material_assignments: Dict[str, Any] = Field(default_factory=dict)
+    render_settings: Dict[str, Any] = Field(default_factory=dict)
     thumbnail_base64: Optional[str] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -53,6 +54,7 @@ class ProjectSaveRequest(BaseModel):
     feature_history: Optional[List[Dict[str, Any]]] = None
     materials: Optional[Dict[str, Any]] = None
     material_assignments: Optional[Dict[str, Any]] = None
+    render_settings: Optional[Dict[str, Any]] = None
     thumbnail_base64: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
 
@@ -78,6 +80,7 @@ async def create_project(req: ProjectCreateRequest):
             feature_history=req.feature_history,
             materials=req.materials,
             material_assignments=req.material_assignments,
+            render_settings=req.render_settings,
             thumbnail_base64=req.thumbnail_base64,
             metadata=req.metadata,
         )
@@ -117,6 +120,7 @@ async def update_project(project_id: str, req: ProjectSaveRequest):
             feature_history=req.feature_history,
             materials=req.materials,
             material_assignments=req.material_assignments,
+            render_settings=req.render_settings,
             thumbnail_base64=req.thumbnail_base64,
             metadata=req.metadata,
         )

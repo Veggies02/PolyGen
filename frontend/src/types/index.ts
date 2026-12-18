@@ -292,6 +292,10 @@ export interface SceneEditorBridge {
   getNodeBaseGeometry: (nodeId: string) => any | null;
   applyEvaluatedGeometry: (nodeId: string, geometry: any, overwriteBase?: boolean) => SceneHierarchyNode | null;
   applyProceduralMaterial: (nodeId: string, threeMaterial: any, applyToSubtree?: boolean) => void;
+  applyRenderConfig: (config: any) => Promise<void>;
+  executeFinalRender: (config: any, onProgress?: (state: any) => void, signal?: AbortSignal) => Promise<any>;
+  setRenderCameraView: (view: 'front' | 'rear' | 'top' | 'side' | 'isometric') => void;
+  autoFrameRenderCamera: () => void;
 }
 
 export type SaveStatus = 'saved' | 'unsaved' | 'saving' | 'error';

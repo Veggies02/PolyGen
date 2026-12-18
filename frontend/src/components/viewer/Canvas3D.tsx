@@ -6,6 +6,11 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { OBJExporter } from 'three/examples/jsm/exporters/OBJExporter.js';
 import { STLExporter } from 'three/examples/jsm/exporters/STLExporter.js';
+import { syncLightsToGroup } from '../../rendering/lightingManager';
+import { buildEnvironmentMap } from '../../rendering/environmentManager';
+import { mapToneMappingMode } from '../../rendering/postProcessingManager';
+import { renderHighQualityImage } from '../../rendering/renderEngine';
+import type { SceneRenderConfig } from '../../rendering/renderTypes';
 import { 
   Loader2, 
   AlertCircle, 
@@ -305,6 +310,10 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
   const wireframeOverlayGroupRef = useRef<THREE.Group | null>(null);
   const matcapTextureRef = useRef<THREE.CanvasTexture | null>(null);
   const gridHelperRef = useRef<THREE.GridHelper | null>(null);
+  const gem13LightsGroupRef = useRef<THREE.Group | null>(null);
+  const gem13EnvCleanupRef = useRef<(() => void) | null>(null);
+  const gem13GroundMeshRef = useRef<THREE.Mesh | null>(null);
+  const gem13BgTexRef = useRef<THREE.Texture | null>(null);
   const lightsGroupRef = useRef<THREE.Group | null>(null);
   const boxHelperRef = useRef<THREE.BoxHelper | null>(null);
   const uvCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -2395,6 +2404,166 @@ export const Canvas3D: React.FC<Canvas3DProps> = ({
               }
               mesh.updateMatrixWorld(true);
               return buildHierarchySnapshot(object);
+            },
+            applyRenderConfig: async (cfg: SceneRenderConfig) => {
+              const scene = sceneRef.current;
+              const renderer = rendererRef.current;
+              const persp = cameraRef.current;
+              if (!scene || !renderer || !persp) return;
+
+              // 1. Lights
+              if (!gem13LightsGroupRef.current) {
+                const grp = new THREE.Group();
+                grp.name = '__gem13_lights';
+                scene.add(grp);
+                gem13LightsGroupRef.current = grp;
+              }
+              syncLightsToGroup(gem13LightsGroupRef.current, cfg.lights, cfg.shadowsAO);
+
+              // 2. Shadows & Tone Mapping
+              renderer.shadowMap.enabled = cfg.shadowsAO.enabled;
+              renderer.shadowMap.type = cfg.shadowsAO.softShadows
+                ? THREE.PCFSoftShadowMap
+                : THREE.PCFShadowMap;
+              renderer.toneMapping = mapToneMappingMode(cfg.postProcessing.toneMapping);
+              renderer.toneMappingExposure = cfg.postProcessing.exposure;
+
+              // 3. HDR Environment
+              try {
+                const envRes = await buildEnvironmentMap(renderer, cfg.environment);
+                gem13EnvCleanupRef.current?.();
+                gem13EnvCleanupRef.current = envRes.dispose;
+                scene.environment = envRes.envMap;
+                scene.environmentIntensity = cfg.environment.intensity;
+                if (scene.environmentRotation) {
+                  scene.environmentRotation.y = THREE.MathUtils.degToRad(cfg.environment.rotationDeg);
+                }
+              } catch {
+                // Keep existing environment on transient failure
+              }
+
+              // 4. Background & Ground
+              gem13BgTexRef.current?.dispose();
+              gem13BgTexRef.current = null;
+              if (cfg.environment.showBackground && scene.environment) {
+                scene.background = scene.environment;
+              } else if (cfg.backgroundGround.backgroundMode === 'transparent') {
+                scene.background = null;
+              } else if (cfg.backgroundGround.backgroundMode === 'solid') {
+                scene.background = new THREE.Color(cfg.backgroundGround.solidColor);
+              } else {
+                const c = document.createElement('canvas');
+                c.width = 4;
+                c.height = 256;
+                const ctx = c.getContext('2d');
+                if (ctx) {
+                  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+                  grad.addColorStop(0, cfg.backgroundGround.gradientTop);
+                  grad.addColorStop(1, cfg.backgroundGround.gradientBottom);
+                  ctx.fillStyle = grad;
+                  ctx.fillRect(0, 0, 4, 256);
+                  const tex = new THREE.CanvasTexture(c);
+                  tex.colorSpace = THREE.SRGBColorSpace;
+                  gem13BgTexRef.current = tex;
+                  scene.background = tex;
+                }
+              }
+
+              if (gridHelperRef.current) {
+                gridHelperRef.current.visible = cfg.backgroundGround.gridVisible;
+              }
+
+              if (cfg.backgroundGround.groundEnabled) {
+                if (!gem13GroundMeshRef.current) {
+                  const gGeo = new THREE.PlaneGeometry(30, 30);
+                  const gMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.85, metalness: 0.05 });
+                  const gMesh = new THREE.Mesh(gGeo, gMat);
+                  gMesh.rotation.x = -Math.PI / 2;
+                  gMesh.position.y = -0.002;
+                  gMesh.name = '__gem13_ground';
+                  scene.add(gMesh);
+                  gem13GroundMeshRef.current = gMesh;
+                }
+                const gMesh = gem13GroundMeshRef.current;
+                gMesh.visible = true;
+                gMesh.receiveShadow = cfg.backgroundGround.groundShadows;
+                const gMat = gMesh.material as THREE.MeshStandardMaterial;
+                gMat.color.set(cfg.backgroundGround.groundColor);
+                if (cfg.backgroundGround.groundMaterial === 'reflective') {
+                  gMat.roughness = Math.min(0.25, cfg.backgroundGround.groundRoughness);
+                  gMat.metalness = Math.max(0.65, cfg.backgroundGround.groundMetalness);
+                  gMat.opacity = 1;
+                  gMat.transparent = false;
+                } else if (cfg.backgroundGround.groundMaterial === 'glossy') {
+                  gMat.roughness = 0.3;
+                  gMat.metalness = 0.35;
+                  gMat.opacity = 1;
+                  gMat.transparent = false;
+                } else if (cfg.backgroundGround.groundMaterial === 'shadow_catcher') {
+                  gMat.roughness = 0.95;
+                  gMat.metalness = 0;
+                  gMat.opacity = 0.35;
+                  gMat.transparent = true;
+                } else {
+                  gMat.roughness = cfg.backgroundGround.groundRoughness;
+                  gMat.metalness = cfg.backgroundGround.groundMetalness;
+                  gMat.opacity = 1;
+                  gMat.transparent = false;
+                }
+                gMat.needsUpdate = true;
+              } else if (gem13GroundMeshRef.current) {
+                gem13GroundMeshRef.current.visible = false;
+              }
+
+              // 5. Camera FOV & Projection
+              persp.fov = cfg.camera.fov;
+              persp.updateProjectionMatrix();
+              if (controlsRef.current) {
+                controlsRef.current.autoRotate = cfg.camera.turntableEnabled;
+                controlsRef.current.autoRotateSpeed = cfg.camera.turntableSpeed * 4;
+              }
+            },
+            executeFinalRender: async (cfg: SceneRenderConfig, onProgress, signal) => {
+              const scene = sceneRef.current;
+              const renderer = rendererRef.current;
+              const cam = activeCameraRef.current || cameraRef.current;
+              if (!scene || !renderer || !cam) {
+                return { status: 'error', progress: 0, message: 'Renderer not ready.' };
+              }
+              return renderHighQualityImage(renderer, scene, cam, cfg, onProgress, signal);
+            },
+            setRenderCameraView: (view) => {
+              const cam = cameraRef.current;
+              const ctrls = controlsRef.current;
+              if (!cam || !ctrls) return;
+              const dist = Math.max(2.5, cam.position.distanceTo(ctrls.target));
+              const t = ctrls.target;
+              if (view === 'front') cam.position.set(t.x, t.y, t.z + dist);
+              else if (view === 'rear') cam.position.set(t.x, t.y, t.z - dist);
+              else if (view === 'top') cam.position.set(t.x, t.y + dist, t.z + 0.001);
+              else if (view === 'side') cam.position.set(t.x + dist, t.y, t.z);
+              else cam.position.set(t.x + dist * 0.65, t.y + dist * 0.48, t.z + dist * 0.65);
+              cam.lookAt(t);
+              ctrls.update();
+            },
+            autoFrameRenderCamera: () => {
+              const cam = cameraRef.current;
+              const ctrls = controlsRef.current;
+              const grp = modelGroupRef.current;
+              if (!cam || !ctrls || !grp) return;
+              const box = new THREE.Box3().setFromObject(grp);
+              if (box.isEmpty()) return;
+              const center = new THREE.Vector3();
+              const sizeVec = new THREE.Vector3();
+              box.getCenter(center);
+              box.getSize(sizeVec);
+              const maxDim = Math.max(sizeVec.x, sizeVec.y, sizeVec.z, 1);
+              const fovRad = cam.fov * (Math.PI / 180);
+              const d = Math.abs(maxDim / Math.sin(fovRad / 2)) * 0.95;
+              ctrls.target.copy(center);
+              cam.position.set(center.x + d * 0.65, center.y + d * 0.45, center.z + d * 0.72);
+              cam.lookAt(center);
+              ctrls.update();
             },
           };
         }

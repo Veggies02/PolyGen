@@ -64,6 +64,7 @@ class ProjectManifest(BaseModel):
     feature_history: List[Dict[str, Any]] = Field(default_factory=list)
     materials: Dict[str, Any] = Field(default_factory=dict)
     material_assignments: Dict[str, Any] = Field(default_factory=dict)
+    render_settings: Dict[str, Any] = Field(default_factory=dict)
     assets: ProjectAssetRefs = Field(default_factory=ProjectAssetRefs)
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
@@ -105,6 +106,7 @@ def migrate_manifest_dict(raw: Dict[str, Any]) -> Dict[str, Any]:
         migrated.setdefault("feature_history", [])
         migrated.setdefault("materials", {})
         migrated.setdefault("material_assignments", {})
+        migrated.setdefault("render_settings", {})
         migrated.setdefault("assets", {"scene_glb": "assets/scene.glb", "textures": []})
         meta = dict(migrated.get("metadata") or {})
         meta["migrated_from_version"] = ver_str

@@ -14,6 +14,7 @@ export interface RecoverySnapshot {
   featureHistory?: any[];
   materials?: Record<string, any>;
   materialAssignments?: Record<string, any>;
+  renderSettings?: Record<string, any>;
 }
 
 export function saveRecoverySnapshot(snapshot: RecoverySnapshot): boolean {

@@ -204,6 +204,7 @@ export const api = {
     feature_history?: any[];
     materials?: Record<string, any>;
     material_assignments?: Record<string, any>;
+    render_settings?: Record<string, any>;
     thumbnail_base64?: string | null;
   }): Promise<import('../types').ProjectDetail> {
     const res = await fetch(`${API_BASE}/projects`, {
@@ -239,6 +240,7 @@ export const api = {
       feature_history?: any[];
       materials?: Record<string, any>;
       material_assignments?: Record<string, any>;
+      render_settings?: Record<string, any>;
       thumbnail_base64?: string | null;
     }
   ): Promise<import('../types').ProjectDetail> {

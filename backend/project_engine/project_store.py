@@ -108,6 +108,7 @@ class ProjectStore:
         feature_history: Optional[List[Dict[str, Any]]] = None,
         materials: Optional[Dict[str, Any]] = None,
         material_assignments: Optional[Dict[str, Any]] = None,
+        render_settings: Optional[Dict[str, Any]] = None,
         thumbnail_base64: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -129,6 +130,7 @@ class ProjectStore:
             feature_history=feature_history or [],
             materials=materials or {},
             material_assignments=material_assignments or {},
+            render_settings=render_settings or {},
             metadata=metadata or {},
         )
         pdir = self._project_dir(pid)
@@ -181,6 +183,7 @@ class ProjectStore:
         feature_history: Optional[List[Dict[str, Any]]] = None,
         materials: Optional[Dict[str, Any]] = None,
         material_assignments: Optional[Dict[str, Any]] = None,
+        render_settings: Optional[Dict[str, Any]] = None,
         thumbnail_base64: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
@@ -214,6 +217,8 @@ class ProjectStore:
             manifest.materials = materials
         if material_assignments is not None:
             manifest.material_assignments = material_assignments
+        if render_settings is not None:
+            manifest.render_settings = render_settings
         if metadata is not None:
             manifest.metadata = {**manifest.metadata, **metadata}
 
@@ -253,6 +258,7 @@ class ProjectStore:
             feature_history=src["manifest"].get("feature_history"),
             materials=src["manifest"].get("materials"),
             material_assignments=src["manifest"].get("material_assignments"),
+            render_settings=src["manifest"].get("render_settings"),
             thumbnail_base64=src.get("thumbnail_data_url"),
             metadata={**(src.get("metadata") or {}), "duplicated_from": project_id},
         )

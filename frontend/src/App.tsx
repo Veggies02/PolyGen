@@ -74,6 +74,13 @@ import {
   serializeMaterialsState,
 } from './materials/materialSerialization';
 import { MaterialWorkspace } from './components/materials/MaterialWorkspace';
+import type { RenderProgressState, SceneRenderConfig } from './rendering/renderTypes';
+import { getDefaultRenderConfig } from './rendering/renderPresets';
+import {
+  deserializeRenderConfig,
+  serializeRenderConfig,
+} from './rendering/renderSerialization';
+import { RenderingWorkspace } from './components/rendering/RenderingWorkspace';
 import { api } from './api/client';
 import { Header } from './components/layout/Header';
 import { Sidebar } from './components/layout/Sidebar';
@@ -220,6 +227,39 @@ export const App: React.FC = () => {
     byNodeId: {},
   });
   const [isMaterialWorkspaceOpen, setIsMaterialWorkspaceOpen] = useState(false);
+  const [renderConfig, setRenderConfig] = useState<SceneRenderConfig>(() => getDefaultRenderConfig());
+  const [isRenderingWorkspaceOpen, setIsRenderingWorkspaceOpen] = useState(false);
+  const [renderProgress, setRenderProgress] = useState<RenderProgressState>({
+    status: 'idle',
+    progress: 0,
+    message: 'Ready to render.',
+  });
+  const renderAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      editorBridgeRef.current?.applyRenderConfig(renderConfig);
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [renderConfig]);
+
+  const handleStartFinalRender = useCallback(async () => {
+    if (!editorBridgeRef.current) return;
+    renderAbortRef.current?.abort();
+    const ac = new AbortController();
+    renderAbortRef.current = ac;
+    setRenderProgress({ status: 'preparing', progress: 5, message: 'Initializing render...' });
+    const res = await editorBridgeRef.current.executeFinalRender(
+      renderConfig,
+      (st: RenderProgressState) => setRenderProgress(st),
+      ac.signal
+    );
+    setRenderProgress(res);
+  }, [renderConfig]);
+
+  const handleCancelFinalRender = useCallback(() => {
+    renderAbortRef.current?.abort();
+  }, []);
   const materialEvaluatorRef = useRef<MaterialGraphEvaluator>(new MaterialGraphEvaluator());
   const compiledThreeMatsRef = useRef<Map<string, any>>(new Map());
   const [matGraphHistory, setMatGraphHistory] = useState<{
@@ -660,6 +700,7 @@ export const App: React.FC = () => {
           feature_history: featureHistory,
           materials: serializeMaterialsState(materials, materialAssignments, activeMaterialId),
           material_assignments: materialAssignments,
+          render_settings: serializeRenderConfig(renderConfig),
         });
         setActiveProjectId(created.project_id);
         setActiveProjectName(created.name);
@@ -674,6 +715,7 @@ export const App: React.FC = () => {
           feature_history: featureHistory,
           materials: serializeMaterialsState(materials, materialAssignments, activeMaterialId),
           material_assignments: materialAssignments,
+          render_settings: serializeRenderConfig(renderConfig),
         });
       }
       setIsDirty(false);
@@ -683,7 +725,7 @@ export const App: React.FC = () => {
     } catch {
       setSaveStatus('error');
     }
-  }, [activeAsset, activeMaterialId, activeProjectId, activeProjectName, editHistory.past, featureHistory, hierarchyTree, materialAssignments, materials, parametricStates, refreshProjects, sketches]);
+  }, [activeAsset, activeMaterialId, activeProjectId, activeProjectName, editHistory.past, featureHistory, hierarchyTree, materialAssignments, materials, parametricStates, refreshProjects, renderConfig, sketches]);
 
   const handleOpenProject = useCallback(async (projectId: string) => {
     const detail = await api.getProject(projectId);
@@ -700,6 +742,9 @@ export const App: React.FC = () => {
       setMaterials(restoredMats.materials);
       setActiveMaterialId(restoredMats.activeMaterialId || null);
       setMaterialAssignments(restoredAssignments);
+    }
+    if (detail.manifest?.render_settings) {
+      setRenderConfig(deserializeRenderConfig(detail.manifest.render_settings));
     }
     setCurrentView('studio');
     if (detail.scene_glb_base64) {
@@ -746,6 +791,9 @@ export const App: React.FC = () => {
       setMaterials(restoredMats.materials);
       setActiveMaterialId(restoredMats.activeMaterialId || null);
       setMaterialAssignments(restoredAssignments);
+    }
+    if (recoverySession.renderSettings) {
+      setRenderConfig(deserializeRenderConfig(recoverySession.renderSettings));
     }
     setCurrentView('studio');
     if (recoverySession.sceneGlbBase64) {
@@ -795,6 +843,7 @@ export const App: React.FC = () => {
         featureHistory,
         materials: serializeMaterialsState(materials, materialAssignments, activeMaterialId),
         materialAssignments,
+        renderSettings: serializeRenderConfig(renderConfig),
       });
       if (activeProjectId) {
         await handleSaveCurrentProject();
@@ -1531,6 +1580,13 @@ export const App: React.FC = () => {
                         )}
                         <button
                           type="button"
+                          onClick={() => setIsRenderingWorkspaceOpen(true)}
+                          className="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 text-[11px] font-semibold cursor-pointer"
+                        >
+                          Render Studio
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleSaveCurrentProject()}
                           className="px-2.5 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-[11px] font-semibold cursor-pointer"
                         >
@@ -1793,6 +1849,32 @@ export const App: React.FC = () => {
               onUndoGraph={handleUndoMaterialGraph}
               onRedoGraph={handleRedoMaterialGraph}
               onClose={() => setIsMaterialWorkspaceOpen(false)}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Professional Rendering & Scene Presentation Workspace (GEM-13) */}
+      {isRenderingWorkspaceOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm p-3 sm:p-5 flex">
+          <div className="w-full h-full rounded-2xl overflow-hidden border border-slate-800 shadow-2xl">
+            <RenderingWorkspace
+              config={renderConfig}
+              onChangeConfig={(next) => {
+                setRenderConfig(next);
+                setIsDirty(true);
+                setSaveStatus('unsaved');
+              }}
+              renderProgress={renderProgress}
+              onStartRender={handleStartFinalRender}
+              onCancelRender={handleCancelFinalRender}
+              onAutoFrameCamera={() => editorBridgeRef.current?.autoFrameRenderCamera()}
+              onSetCameraView={(view) => {
+                if (view !== 'free') {
+                  editorBridgeRef.current?.setRenderCameraView(view);
+                }
+              }}
+              onClose={() => setIsRenderingWorkspaceOpen(false)}
             />
           </div>
         </div>
